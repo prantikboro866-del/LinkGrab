@@ -1,0 +1,6 @@
+{
+  "name": "LinkGrab",
+  "description": "Paste a supported media or playlist URL, pick a format, and download or save the result with Firebase sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

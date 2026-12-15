@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User preferences for theme, default media format/quality, and optional extractor backend URL.",
+      "type": "object",
+      "properties": {
+        "themeMode": {
+          "type": "string",
+          "enum": ["DARK", "LIGHT", "SYSTEM"],
+          "description": "Preferred app color theme"
+        },
+        "defaultFormat": {
+          "type": "string",
+          "enum": ["MP4", "MP3", "M4A"],
+          "description": "Default download container format"
+        },
+        "defaultQuality": {
+          "type": "string",
+          "enum": ["1080p", "720p", "360p", "320kbps", "256kbps"],
+          "description": "Default download quality"
+        },
+        "backendBaseUrl": {
+          "type": "string",
+          "description": "Optional Cloud Functions / Cloud Run yt-dlp endpoint URL"
+        }
+      },
+      "required": ["themeMode", "defaultFormat", "defaultQuality", "backendBaseUrl"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in LinkGrab user profile and preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "legalAccepted": { "type": "boolean" },
+        "settings": { "$ref": "#/entities/UserSettings" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "displayName", "email", "legalAccepted", "settings", "createdAt", "updatedAt"]
+    },
+    "DownloadJob": {
+      "title": "DownloadJob",
+      "description": "A media download job and history record owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "uploader": { "type": "string" },
+        "thumbnail": { "type": "string" },
+        "format": {
+          "type": "string",
+          "enum": ["MP4", "MP3", "M4A"]
+        },
+        "quality": {
+          "type": "string",
+          "enum": ["1080p", "720p", "360p", "320kbps", "256kbps"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "processing", "ready", "failed"]
+        },
+        "progress": { "type": "integer" },
+        "localUri": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "error": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "url",
+        "title",
+        "uploader",
+        "format",
+        "quality",
+        "status",
+        "progress",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RateLimit": {
+      "title": "RateLimit",
+      "description": "Per-user hourly download rate limit window.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "count": { "type": "integer" },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "count", "windowStart", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and settings documents."
+    },
+    "/users/{userId}/downloads/{downloadId}": {
+      "schema": { "$ref": "#/entities/DownloadJob" },
+      "description": "User-scoped media download jobs and history."
+    },
+    "/rateLimits/{userId}": {
+      "schema": { "$ref": "#/entities/RateLimit" },
+      "description": "Hourly download quota counters per user."
+    }
+  }
+}

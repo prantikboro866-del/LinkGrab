@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">LinkGrab</string>
+    <string name="version_badge">v1.0</string>
+    <string name="hero_title">Download media from a link</string>
+    <string name="hero_subtitle">Paste a supported media or playlist URL, choose a format, and save the result.</string>
+    <string name="input_placeholder">Paste media or playlist link (YouTube…)</string>
+    <string name="paste_label">Paste</string>
+    <string name="fetch_media_cta">Fetch Media</string>
+    <string name="tip_drag_drop">Tip: You can drag &amp; drop or share any media link directly here</string>
+    <string name="legal_notice_title">Legal Notice:</string>
+    <string name="legal_notice_body">Only download content you own, have permission to use, or that is in the public domain / Creative Commons. You are responsible for complying with copyright law and each platform\'s Terms of Service.</string>
+    <string name="history_label">History</string>
+    <string name="sign_in_label">Sign in</string>
+    <string name="sign_out_label">Sign out</string>
+    <string name="settings_label">Settings</string>
+    <string name="privacy_label">Privacy &amp; Safety</string>
+    <string name="help_label">Help</string>
+</resources>
