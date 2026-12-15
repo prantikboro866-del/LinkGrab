@@ -25,3 +25,31 @@ const server = http.createServer((request, response) => {
 server.listen(port, "0.0.0.0", () => {
   console.log(`LinkGrab API listening on port ${port}`);
 });
+
+let shuttingDown = false;
+
+function shutdown(signal) {
+  if (shuttingDown) {
+    return;
+  }
+
+  shuttingDown = true;
+  console.log(`${signal} received; closing HTTP server`);
+
+  const shutdownTimeout = setTimeout(() => {
+    console.error("HTTP server did not close before the shutdown timeout");
+    process.exit(1);
+  }, 10000);
+  shutdownTimeout.unref();
+
+  server.close((error) => {
+    clearTimeout(shutdownTimeout);
+    if (error) {
+      console.error("Failed to close HTTP server:", error);
+      process.exitCode = 1;
+    }
+  });
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
