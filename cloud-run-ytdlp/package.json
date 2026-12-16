@@ -5,7 +5,7 @@
   "description": "LinkGrab yt-dlp API server",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "exec node server.js"
   },
   "engines": {
     "node": ">=18"

@@ -266,6 +266,12 @@ class MediaExtractorService(private val appContext: Context) {
           osVersion = "14",
           androidSdkVersion = 34,
         ),
+        InnertubeClientConfig(
+          clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+          clientNameHeaderId = "85",
+          clientVersion = "2.0",
+          userAgent = UA_DEFAULT,
+        ),
       )
 
     for (cfg in clients) {
@@ -274,6 +280,12 @@ class MediaExtractorService(private val appContext: Context) {
       if (extracted != null) {
         return extracted
       }
+    }
+
+    // Fallback: parse ytInitialPlayerResponse from the watch HTML page
+    val watchExtracted = tryExtractYouTubeFromWatchHtml(targetVideoId, url, host, playlistItems, hasBackend)
+    if (watchExtracted != null) {
+      return watchExtracted
     }
 
     // Fallback to oEmbed so at least metadata loads cleanly
@@ -304,7 +316,14 @@ class MediaExtractorService(private val appContext: Context) {
       val payload =
         JSONObject()
           .apply {
-            put("context", JSONObject().put("client", clientJson))
+            val contextObj = JSONObject().put("client", clientJson)
+            if (cfg.clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+              contextObj.put(
+                "thirdParty",
+                JSONObject().put("embedUrl", "https://www.youtube.com/"),
+              )
+            }
+            put("context", contextObj)
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
@@ -328,6 +347,102 @@ class MediaExtractorService(private val appContext: Context) {
           JSONObject(resp.body?.string().orEmpty())
         }
 
+      return parseYouTubePlayerJson(
+        json = json,
+        videoId = videoId,
+        sourceUrl = sourceUrl,
+        host = host,
+        playlistItems = playlistItems,
+        userAgent = cfg.userAgent,
+        hasBackend = hasBackend,
+      )
+    } catch (e: IllegalArgumentException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Innertube client ${cfg.clientName} failed", e)
+      null
+    }
+  }
+
+  private fun tryExtractYouTubeFromWatchHtml(
+    videoId: String,
+    sourceUrl: String,
+    host: String,
+    playlistItems: List<PlaylistEntry>,
+    hasBackend: Boolean,
+  ): FetchedMediaInfo? {
+    return try {
+      val req =
+        Request.Builder()
+          .url("https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1")
+          .header("User-Agent", UA_DEFAULT)
+          .header("Accept-Language", "en-US,en;q=0.9")
+          .build()
+      val html =
+        client.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) return null
+          resp.body?.string()?.take(900_000).orEmpty()
+        }
+      val playerJsonText = extractBalancedJsonObject(html, "ytInitialPlayerResponse") ?: return null
+      val json = JSONObject(playerJsonText)
+      parseYouTubePlayerJson(
+        json = json,
+        videoId = videoId,
+        sourceUrl = sourceUrl,
+        host = host,
+        playlistItems = playlistItems,
+        userAgent = UA_DEFAULT,
+        hasBackend = hasBackend,
+      )
+    } catch (e: IllegalArgumentException) {
+      throw e
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun extractBalancedJsonObject(html: String, marker: String): String? {
+    val idx = html.indexOf(marker)
+    if (idx < 0) return null
+    val braceStart = html.indexOf('{', idx)
+    if (braceStart < 0) return null
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in braceStart until html.length) {
+      val ch = html[i]
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch == '\\' && inString) {
+        escaped = true
+        continue
+      }
+      if (ch == '"') {
+        inString = !inString
+        continue
+      }
+      if (!inString) {
+        if (ch == '{') depth++
+        else if (ch == '}') {
+          depth--
+          if (depth == 0) return html.substring(braceStart, i + 1)
+        }
+      }
+    }
+    return null
+  }
+
+  private fun parseYouTubePlayerJson(
+    json: JSONObject,
+    videoId: String,
+    sourceUrl: String,
+    host: String,
+    playlistItems: List<PlaylistEntry>,
+    userAgent: String,
+    hasBackend: Boolean,
+  ): FetchedMediaInfo? {
       val playability = json.optJSONObject("playabilityStatus")?.optString("status")
       if (playability != "OK") return null
 
@@ -388,12 +503,12 @@ class MediaExtractorService(private val appContext: Context) {
           .sortedByDescending { it.bitrate }
 
       val bestAudio =
-        adaptiveAudioM4a.firstOrNull { verifyStreamReachable(it.url, cfg.userAgent) }
+        adaptiveAudioM4a.firstOrNull { verifyStreamReachable(it.url, userAgent) }
       val choices = mutableListOf<FormatChoice>()
 
       fun addVideoQuality(quality: MediaQuality, targetHeight: Int) {
         val muxedMatch = muxed.firstOrNull { it.height in (targetHeight - 40)..(targetHeight + 40) }
-        if (muxedMatch != null && verifyStreamReachable(muxedMatch.url, cfg.userAgent)) {
+        if (muxedMatch != null && verifyStreamReachable(muxedMatch.url, userAgent)) {
           choices.add(
             FormatChoice(
               format = MediaFormat.MP4,
@@ -402,7 +517,7 @@ class MediaExtractorService(private val appContext: Context) {
               available = true,
               directVideoUrl = muxedMatch.url,
               directAudioUrl = null,
-              requestUserAgent = cfg.userAgent,
+              requestUserAgent = userAgent,
             )
           )
           return
@@ -414,7 +529,7 @@ class MediaExtractorService(private val appContext: Context) {
         if (
           adaptiveMatch != null &&
           bestAudio != null &&
-          verifyStreamReachable(adaptiveMatch.url, cfg.userAgent)
+          verifyStreamReachable(adaptiveMatch.url, userAgent)
         ) {
           val estSize =
             if (adaptiveMatch.contentLength != null && bestAudio.contentLength != null) {
@@ -430,7 +545,7 @@ class MediaExtractorService(private val appContext: Context) {
               available = true,
               directVideoUrl = adaptiveMatch.url,
               directAudioUrl = bestAudio.url,
-              requestUserAgent = cfg.userAgent,
+              requestUserAgent = userAgent,
             )
           )
         }
@@ -445,7 +560,7 @@ class MediaExtractorService(private val appContext: Context) {
         val bestMuxed =
           muxed
             .sortedByDescending { it.height }
-            .firstOrNull { verifyStreamReachable(it.url, cfg.userAgent) }
+            .firstOrNull { verifyStreamReachable(it.url, userAgent) }
         if (bestMuxed != null) {
           choices.add(
             FormatChoice(
@@ -455,7 +570,7 @@ class MediaExtractorService(private val appContext: Context) {
               available = true,
               directVideoUrl = bestMuxed.url,
               directAudioUrl = null,
-              requestUserAgent = cfg.userAgent,
+              requestUserAgent = userAgent,
             )
           )
         }
@@ -470,7 +585,7 @@ class MediaExtractorService(private val appContext: Context) {
             available = true,
             directVideoUrl = null,
             directAudioUrl = bestAudio.url,
-            requestUserAgent = cfg.userAgent,
+            requestUserAgent = userAgent,
           )
         )
       }
@@ -481,7 +596,7 @@ class MediaExtractorService(private val appContext: Context) {
 
       if (choices.isEmpty()) return null
 
-      FetchedMediaInfo(
+      return FetchedMediaInfo(
         sourceUrl = sourceUrl,
         directMediaUrl = choices.firstOrNull()?.let { it.directVideoUrl ?: it.directAudioUrl },
         title = title,
@@ -496,34 +611,37 @@ class MediaExtractorService(private val appContext: Context) {
         playlistItems = playlistItems,
         contentLengthBytes = muxed.firstOrNull()?.contentLength ?: bestAudio?.contentLength,
       )
-    } catch (e: IllegalArgumentException) {
-      throw e
-    } catch (e: Exception) {
-      Log.w(TAG, "Innertube client ${cfg.clientName} failed", e)
-      null
-    }
   }
 
   private fun verifyStreamReachable(streamUrl: String, userAgent: String): Boolean {
-    return try {
-      val req =
-        Request.Builder()
-          .url(streamUrl)
-          .header("User-Agent", userAgent)
-          .header("Accept", "*/*")
-          .header("Accept-Encoding", "identity")
-          .header("Range", "bytes=0-4095")
-          .get()
-          .build()
-      client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful && resp.code != 206) return false
-        val bodyStream = resp.body?.byteStream() ?: return false
-        val probeBuf = ByteArray(64)
-        bodyStream.read(probeBuf) > 0
+    fun probe(targetUrl: String, useRangeHeader: Boolean): Boolean {
+      return try {
+        val builder =
+          Request.Builder()
+            .url(targetUrl)
+            .header("User-Agent", userAgent)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity")
+        if (useRangeHeader) {
+          builder.header("Range", "bytes=0-4095")
+        }
+        client.newCall(builder.get().build()).execute().use { resp ->
+          if (!resp.isSuccessful && resp.code != 206) return false
+          val bodyStream = resp.body?.byteStream() ?: return false
+          val probeBuf = ByteArray(64)
+          bodyStream.read(probeBuf) > 0
+        }
+      } catch (_: Exception) {
+        false
       }
-    } catch (_: Exception) {
-      false
     }
+
+    if (probe(streamUrl, useRangeHeader = true)) return true
+    if (streamUrl.contains("googlevideo.com", ignoreCase = true)) {
+      val sep = if (streamUrl.contains('?')) "&" else "?"
+      return probe("${streamUrl}${sep}range=0-4095", useRangeHeader = false)
+    }
+    return false
   }
 
   private fun tryFetchYouTubePlaylist(playlistId: String): List<PlaylistEntry> {
@@ -970,23 +1088,67 @@ class MediaExtractorService(private val appContext: Context) {
         val html = resp.body?.string()?.take(200_000).orEmpty()
         val ogTitle = extractMetaContent(html, "og:title") ?: extractHtmlTitle(html) ?: return null
         val ogImage = extractMetaContent(html, "og:image")
-        val ogVideo =
+        val rawCandidate =
           extractMetaContent(html, "og:video:secure_url")
             ?: extractMetaContent(html, "og:video:url")
             ?: extractMetaContent(html, "og:video")
+            ?: extractMetaContent(html, "twitter:player:stream")
+            ?: extractMetaContent(html, "og:audio:secure_url")
+            ?: extractMetaContent(html, "og:audio:url")
+            ?: extractMetaContent(html, "og:audio")
             ?: extractHtmlMediaTag(html)
+            ?: extractJsonLdContentUrl(html)
         val siteName = extractMetaContent(html, "og:site_name") ?: host
 
-        val validDirectStream =
-          ogVideo?.let { videoUrl ->
-            val v = UrlSafetyValidator.validate(videoUrl)
-            if (v is UrlValidationResult.Valid &&
-              (videoUrl.contains(".mp4", true) ||
-                videoUrl.contains(".m4a", true) ||
-                videoUrl.contains(".mp3", true) ||
-                videoUrl.contains(".webm", true))
-            ) {
-              v.normalizedUrl
+        val resolvedMedia =
+          rawCandidate?.let { candidate ->
+            runCatching { java.net.URL(java.net.URL(url), candidate).toString() }.getOrNull()
+          }
+        val validDirectInfo =
+          resolvedMedia?.let { resolved ->
+            val v = UrlSafetyValidator.validate(resolved)
+            if (v is UrlValidationResult.Valid) {
+              tryInspectDirectMedia(v.normalizedUrl, v.host)
+                ?: if (
+                  resolved.contains(".mp4", true) ||
+                  resolved.contains(".m4a", true) ||
+                  resolved.contains(".mp3", true) ||
+                  resolved.contains(".webm", true)
+                ) {
+                  val fallbackFmt =
+                    when {
+                      resolved.contains(".mp3", true) -> MediaFormat.MP3
+                      resolved.contains(".m4a", true) -> MediaFormat.M4A
+                      else -> MediaFormat.MP4
+                    }
+                  val fallbackQuality =
+                    if (fallbackFmt.isAudioOnly) MediaQuality.Q_320KBPS else MediaQuality.Q_720P
+                  FetchedMediaInfo(
+                    sourceUrl = url,
+                    directMediaUrl = v.normalizedUrl,
+                    title = ogTitle.take(280),
+                    uploader = siteName.take(180),
+                    durationSeconds = null,
+                    durationText = "Direct Stream",
+                    thumbnailUrl = ogImage,
+                    sourceHost = host,
+                    isDirectDownloadable = true,
+                    requiresCloudBackend = false,
+                    availableFormats =
+                      listOf(
+                        FormatChoice(
+                          format = fallbackFmt,
+                          quality = fallbackQuality,
+                          available = true,
+                          directVideoUrl = if (fallbackFmt.isAudioOnly) null else v.normalizedUrl,
+                          directAudioUrl = if (fallbackFmt.isAudioOnly) v.normalizedUrl else null,
+                          requestUserAgent = UA_DEFAULT,
+                        )
+                      ),
+                  )
+                } else {
+                  null
+                }
             } else {
               null
             }
@@ -994,29 +1156,18 @@ class MediaExtractorService(private val appContext: Context) {
 
         FetchedMediaInfo(
           sourceUrl = url,
-          directMediaUrl = validDirectStream,
+          directMediaUrl = validDirectInfo?.directMediaUrl,
           title = ogTitle.take(280),
           uploader = siteName.take(180),
-          durationSeconds = null,
-          durationText = if (validDirectStream != null) "Direct Stream" else "Web Media",
+          durationSeconds = validDirectInfo?.durationSeconds,
+          durationText =
+            if (validDirectInfo != null) validDirectInfo.durationText else "Web Media",
           thumbnailUrl = ogImage,
           sourceHost = host,
-          isDirectDownloadable = validDirectStream != null,
-          requiresCloudBackend = validDirectStream == null,
+          isDirectDownloadable = validDirectInfo != null,
+          requiresCloudBackend = validDirectInfo == null,
           availableFormats =
-            if (validDirectStream != null) {
-              listOf(
-                FormatChoice(
-                  format = MediaFormat.MP4,
-                  quality = MediaQuality.Q_720P,
-                  available = true,
-                  directVideoUrl = validDirectStream,
-                  requestUserAgent = UA_DEFAULT,
-                )
-              )
-            } else {
-              defaultVideoAndAudioFormats()
-            },
+            validDirectInfo?.availableFormats ?: defaultVideoAndAudioFormats(),
         )
       }
     } catch (_: Exception) {
@@ -1580,6 +1731,13 @@ class MediaExtractorService(private val appContext: Context) {
       ?.groupValues
       ?.getOrNull(1)
       ?.let(::decodeHtmlEntities)
+
+  private fun extractJsonLdContentUrl(html: String): String? =
+    Regex(""""contentUrl"\s*:\s*"(https?://[^"]+)"""", RegexOption.IGNORE_CASE)
+      .find(html)
+      ?.groupValues
+      ?.getOrNull(1)
+      ?.replace("\\/", "/")
 
   private fun extractHtmlTitle(html: String): String? =
     Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)

@@ -4,6 +4,7 @@ services:
     runtime: docker
     rootDir: cloud-run-ytdlp
     dockerfilePath: ./Dockerfile
+    dockerCommand: node server.js
     healthCheckPath: /
     envVars:
       - key: PORT
