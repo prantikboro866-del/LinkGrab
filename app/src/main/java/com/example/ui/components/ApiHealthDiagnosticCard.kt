@@ -79,14 +79,17 @@ fun ApiStatusPill(
       }
       is ApiHealthUiState.Result -> {
         val r = healthState.report
-        if (r.isHealthy) {
-          Triple(
-            colors.successTint,
-            "Render API Online • ${formatLatency(r.latencyMs)} • Diagnostics",
-            false,
-          )
-        } else {
-          Triple(colors.errorTint, "Render API Offline • Tap to inspect", false)
+        when {
+          r.isHealthy ->
+            Triple(
+              colors.successTint,
+              "Render API Online • ${formatLatency(r.latencyMs)} • Diagnostics",
+              false,
+            )
+          r.isTimedOut ->
+            Triple(colors.warningTint, "Render API Timed Out • Tap to retry", false)
+          else ->
+            Triple(colors.errorTint, "Render API Offline • Tap to inspect", false)
         }
       }
     }
@@ -243,8 +246,11 @@ fun ApiHealthDiagnosticCard(
           "CHECKING" to MaterialTheme.colorScheme.secondary
         }
       is ApiHealthUiState.Result ->
-        if (healthState.report.isHealthy) "ONLINE" to colors.successTint
-        else "OFFLINE" to colors.errorTint
+        when {
+          healthState.report.isHealthy -> "ONLINE" to colors.successTint
+          healthState.report.isTimedOut -> "TIMEOUT" to colors.warningTint
+          else -> "OFFLINE" to colors.errorTint
+        }
     }
 
   Surface(
@@ -467,7 +473,12 @@ fun ApiHealthDiagnosticCard(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = if (report == null) "Check Live API Status" else "Re-check API Health",
+              text =
+                when {
+                  report == null -> "Check Live API Status"
+                  report.isTimedOut -> "Retry Cold Start Check"
+                  else -> "Re-check API Health"
+                },
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
               color = Color.White,
             )
@@ -494,8 +505,18 @@ private fun ApiHealthReportSection(report: ApiHealthReport) {
     ) {
       MetricTile(
         label = "HTTP",
-        value = report.httpStatusCode?.toString() ?: "ERR",
-        accent = if (report.isHealthy) colors.successTint else colors.errorTint,
+        value =
+          when {
+            report.httpStatusCode != null -> report.httpStatusCode.toString()
+            report.isTimedOut -> "TIMEOUT"
+            else -> "ERR"
+          },
+        accent =
+          when {
+            report.isHealthy -> colors.successTint
+            report.isTimedOut -> colors.warningTint
+            else -> colors.errorTint
+          },
         modifier = Modifier.weight(1f),
       )
       MetricTile(
@@ -508,14 +529,20 @@ private fun ApiHealthReportSection(report: ApiHealthReport) {
         label = "INSTANCE",
         value =
           when {
-            report.coldStartRetried -> "Recovered"
-            report.latencyMs >= 4000L -> "Cold Wake"
+            report.isTimedOut -> "Timed Out"
+            report.coldStartRetried && report.isHealthy -> "Recovered"
+            report.latencyMs >= 4000L && report.isHealthy -> "Cold Wake"
             report.isHealthy -> "Warm"
-            else -> "Timeout"
+            report.httpStatusCode != null -> "HTTP ${report.httpStatusCode}"
+            else -> "Unreachable"
           },
         accent =
-          if (report.coldStartRetried || report.latencyMs >= 4000L) colors.warningTint
-          else colors.textPrimary,
+          when {
+            report.isTimedOut || report.coldStartRetried || (report.isHealthy && report.latencyMs >= 4000L) ->
+              colors.warningTint
+            report.isHealthy -> colors.textPrimary
+            else -> colors.errorTint
+          },
         modifier = Modifier.weight(1f),
       )
     }

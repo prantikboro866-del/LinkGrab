@@ -829,7 +829,8 @@ class MediaExtractorService(private val appContext: Context) {
 
   private fun formatBackendNetworkError(e: Exception): String =
     when (e) {
-      is java.net.SocketTimeoutException ->
+      is java.net.SocketTimeoutException,
+      is java.io.InterruptedIOException ->
         "Server timed out while waking up or processing media. Render free instances can take up to 60s on cold start—please retry."
       is java.net.UnknownHostException ->
         "Cannot resolve LinkGrab server hostname. Check your internet connection."
@@ -888,6 +889,7 @@ class MediaExtractorService(private val appContext: Context) {
       var lastHttpCode: Int? = null
       var lastBody = ""
       var lastErrorMsg: String? = null
+      var timedOut = false
 
       for (attempt in 0 until 2) {
         try {
@@ -933,6 +935,7 @@ class MediaExtractorService(private val appContext: Context) {
                 coldStartRetried = coldStartRetried,
                 checkedAtEpochMs = System.currentTimeMillis(),
                 isHealthy = true,
+                isTimedOut = false,
                 errorMessage = null,
               )
             } else {
@@ -946,14 +949,18 @@ class MediaExtractorService(private val appContext: Context) {
                 coldStartRetried = coldStartRetried,
                 checkedAtEpochMs = System.currentTimeMillis(),
                 isHealthy = false,
+                isTimedOut = resp.code == 504,
                 errorMessage = formatBackendHttpError(resp.code, rawBody),
               )
             }
           }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
         } catch (e: Exception) {
+          val isTimeout =
+            e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException
           val isRetryable =
-            attempt == 0 &&
-              (e is java.net.SocketTimeoutException || e is java.net.ConnectException)
+            attempt == 0 && (isTimeout || e is java.net.ConnectException)
           if (isRetryable) {
             coldStartRetried = true
             onColdStartRetry?.invoke(
@@ -963,6 +970,7 @@ class MediaExtractorService(private val appContext: Context) {
             delay(2000L)
             continue
           }
+          timedOut = isTimeout
           lastErrorMsg = formatBackendNetworkError(e)
           break
         }
@@ -979,6 +987,7 @@ class MediaExtractorService(private val appContext: Context) {
         coldStartRetried = coldStartRetried,
         checkedAtEpochMs = System.currentTimeMillis(),
         isHealthy = false,
+        isTimedOut = timedOut || lastHttpCode == 504,
         errorMessage =
           lastErrorMsg
             ?: lastHttpCode?.let { formatBackendHttpError(it, lastBody) }

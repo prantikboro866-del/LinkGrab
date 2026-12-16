@@ -169,6 +169,7 @@ data class ApiHealthReport(
   val coldStartRetried: Boolean,
   val checkedAtEpochMs: Long,
   val isHealthy: Boolean,
+  val isTimedOut: Boolean = false,
   val errorMessage: String? = null,
 )
 
