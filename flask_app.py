@@ -1,15 +1,16 @@
-
 from flask import Flask, jsonify
 import os
 
 app = Flask(__name__)
 
+
 @app.route("/", methods=["GET"])
 def home():
     return jsonify({
         "status": "success",
-        "message": "LinkGrab API is running!"
+        "message": "LinkGrab API is running!",
     })
+
 
 if __name__ == "__main__":
     app.run(

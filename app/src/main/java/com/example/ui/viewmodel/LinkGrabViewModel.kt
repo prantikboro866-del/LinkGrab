@@ -20,12 +20,16 @@ import com.example.security.UrlValidationResult
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -104,6 +108,21 @@ class LinkGrabViewModel(
         initialValue = UiState.Loading,
       )
 
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val activeJobFlow: StateFlow<DownloadJob?> =
+    uiState
+      .map { it.activeJobId }
+      .distinctUntilChanged()
+      .flatMapLatest { jobId ->
+        if (jobId.isNullOrBlank()) flowOf(null)
+        else repository.observeDownloadJob(uid, jobId).catch { emit(null) }
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
+
   init {
     viewModelScope.launch {
       val savedTheme = themePreferences.themeMode.first()
@@ -115,6 +134,10 @@ class LinkGrabViewModel(
 
   fun navigateTo(route: AppRoute) {
     _uiState.update { it.copy(currentRoute = route) }
+  }
+
+  fun dismissActiveJob() {
+    _uiState.update { it.copy(activeJobId = null) }
   }
 
   fun onUrlChanged(newUrl: String) {
@@ -398,7 +421,18 @@ class LinkGrabViewModel(
             showToast(err.localizedMessage ?: "Failed to queue re-download.")
             return@launch
           }
-      _uiState.update { it.copy(activeJobId = newJobId, currentRoute = AppRoute.HOME) }
+      _uiState.update {
+        it.copy(
+          urlInput = job.url,
+          isUrlValid = true,
+          urlValidationError = null,
+          fetchedMedia = inspected,
+          selectedFormat = effectiveFormat,
+          selectedQuality = effectiveQuality,
+          activeJobId = newJobId,
+          currentRoute = AppRoute.HOME,
+        )
+      }
       runDownloadPipeline(
         jobId = newJobId,
         targetUrl = job.url,
@@ -426,7 +460,6 @@ class LinkGrabViewModel(
   ) {
     repository.updateJobProcessing(uid, jobId, 10)
 
-    val userAgent = selectedChoice?.requestUserAgent ?: "LinkGrab/1.0 Android"
     val directStreamUrl = selectedChoice?.directVideoUrl ?: selectedChoice?.directAudioUrl ?: directMediaUrl
 
     val saveResult: Result<String> =
@@ -442,7 +475,7 @@ class LinkGrabViewModel(
             backendStream.fold(
               onSuccess = { signedUrl ->
                 var lastSyncedProgress = 25
-                extractor.downloadToDevice(signedUrl, title, format, userAgent) { pct ->
+                extractor.downloadToDevice(signedUrl, title, format) { pct ->
                   if (pct - lastSyncedProgress >= 20 && pct < 100) {
                     lastSyncedProgress = pct
                     repository.updateJobProcessing(uid, jobId, pct)
@@ -453,30 +486,7 @@ class LinkGrabViewModel(
             )
           }
         }
-        selectedChoice?.directVideoUrl != null && selectedChoice.directAudioUrl != null -> {
-          var lastSyncedProgress = 15
-          extractor.downloadMuxedToDevice(
-            videoUrl = selectedChoice.directVideoUrl,
-            audioUrl = selectedChoice.directAudioUrl,
-            userAgent = userAgent,
-            fileTitle = title,
-          ) { pct ->
-            if (pct - lastSyncedProgress >= 15 && pct < 100) {
-              lastSyncedProgress = pct
-              repository.updateJobProcessing(uid, jobId, pct)
-            }
-          }
-        }
-        !directStreamUrl.isNullOrBlank() -> {
-          var lastSyncedProgress = 25
-          extractor.downloadToDevice(directStreamUrl, title, format, userAgent) { pct ->
-            if (pct - lastSyncedProgress >= 20 && pct < 100) {
-              lastSyncedProgress = pct
-              repository.updateJobProcessing(uid, jobId, pct)
-            }
-          }
-        }
-        requiresCloudBackend -> {
+        requiresCloudBackend && selectedChoice == null && directStreamUrl.isNullOrBlank() -> {
           Result.failure(
             IllegalStateException(
               "This platform link requires your yt-dlp Cloud Run endpoint URL in Settings. Direct MP4/MP3/M4A links download natively."
@@ -484,9 +494,16 @@ class LinkGrabViewModel(
           )
         }
         else -> {
-          var lastSyncedProgress = 25
-          extractor.downloadToDevice(targetUrl, title, format, userAgent) { pct ->
-            if (pct - lastSyncedProgress >= 20 && pct < 100) {
+          var lastSyncedProgress = 15
+          extractor.downloadMediaChoice(
+            sourceUrl = targetUrl,
+            selectedChoice = selectedChoice,
+            directMediaUrl = directStreamUrl,
+            fileTitle = title,
+            format = format,
+            quality = quality,
+          ) { pct ->
+            if (pct - lastSyncedProgress >= 15 && pct < 100) {
               lastSyncedProgress = pct
               repository.updateJobProcessing(uid, jobId, pct)
             }

@@ -93,6 +93,35 @@ class LinkGrabRepository(
     )
   }
 
+  fun observeDownloadJob(userId: String, jobId: String): Flow<DownloadJob?> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Signed-in user mismatch." }
+    val path = "users/$uid/downloads/$jobId"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("downloads")
+        .document(jobId)
+        .snapshots()
+        .map { snapshot ->
+          if (!snapshot.exists()) null
+          else snapshot.toObject(DownloadJob::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        .catch { error ->
+          val firestoreError =
+            generateSequence(error) { it.cause }
+              .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+              .firstOrNull()
+          if (firestoreError == null && error is CancellationException) throw error
+          val exceptionToLog = firestoreError ?: (error as? Exception)
+          if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, OperationType.GET, path)
+          }
+          throw error
+        }
+    )
+  }
+
   suspend fun ensureUserProfile(user: FirebaseUser, initialThemeMode: String): Result<Unit> {
     val path = "users/${user.uid}"
     return try {
@@ -407,9 +436,11 @@ class LinkGrabRepository(
       check(uid == userId)
       val docs =
         db.collection("users").document(uid).collection("downloads").get().await().documents
-      val batch = db.batch()
-      docs.forEach { batch.delete(it.reference) }
-      batch.commit().await()
+      docs.chunked(450).forEach { chunk ->
+        val batch = db.batch()
+        chunk.forEach { batch.delete(it.reference) }
+        batch.commit().await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

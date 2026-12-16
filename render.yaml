@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: linkgrab-ytdlp
+    runtime: docker
+    rootDir: cloud-run-ytdlp
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: 10000

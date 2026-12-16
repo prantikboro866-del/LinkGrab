@@ -1,0 +1,17 @@
+.git
+.gradle
+.kotlin
+.aistudio
+.build-outputs
+app/
+gradle/
+build/
+public/
+node_modules/
+cloud-run-ytdlp/node_modules/
+functions/node_modules/
+*.apk
+*.aab
+*.keystore
+*.jks
+.env

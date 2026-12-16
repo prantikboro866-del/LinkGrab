@@ -27,10 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
@@ -39,7 +36,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -140,6 +136,8 @@ fun MediaResultCard(
   onSelectAllPlaylist: (Boolean) -> Unit,
   onStartDownload: () -> Unit,
   onOpenSavedFile: (String) -> Unit,
+  onRetryJob: (DownloadJob) -> Unit,
+  onDismissProgress: () -> Unit,
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -362,9 +360,12 @@ fun MediaResultCard(
 
       // Active Firestore Job Real-Time Progress
       if (activeJob != null) {
-        DownloadProgressBanner(
+        DownloadProgressIndicatorCard(
           job = activeJob,
           onOpenSavedFile = onOpenSavedFile,
+          onRetry = onRetryJob,
+          onDismiss = onDismissProgress,
+          showJobHeaderTitle = false,
         )
       }
 
@@ -528,101 +529,6 @@ fun FormatPicker(
               style = MaterialTheme.typography.labelMedium,
               color = if (isSelected) MaterialTheme.colorScheme.secondary else colors.textPrimary,
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun DownloadProgressBanner(
-  job: DownloadJob,
-  onOpenSavedFile: (String) -> Unit,
-) {
-  val colors = LinkGrabTheme.colors
-  val status = job.statusEnum
-  val accentColor =
-    when (status) {
-      DownloadStatus.READY -> colors.successTint
-      DownloadStatus.FAILED -> colors.errorTint
-      else -> MaterialTheme.colorScheme.secondary
-    }
-
-  Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = accentColor.copy(alpha = 0.12f),
-    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.38f)),
-    modifier = Modifier.fillMaxWidth().testTag("download_progress_banner"),
-  ) {
-    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector =
-              when (status) {
-                DownloadStatus.READY -> Icons.Rounded.CheckCircle
-                DownloadStatus.FAILED -> Icons.Rounded.ErrorOutline
-                else -> Icons.Rounded.Download
-              },
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text =
-              when (status) {
-                DownloadStatus.QUEUED -> "Queued in Firestore…"
-                DownloadStatus.PROCESSING -> "Downloading & saving (${job.progress}%)…"
-                DownloadStatus.READY -> "Ready — Saved to Downloads/LinkGrab"
-                DownloadStatus.FAILED -> job.error ?: "Download failed"
-              },
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.textPrimary,
-          )
-        }
-      }
-
-      if (status == DownloadStatus.QUEUED || status == DownloadStatus.PROCESSING) {
-        LinearProgressIndicator(
-          progress = { (job.progress.coerceIn(0L, 100L) / 100f) },
-          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-          color = accentColor,
-          trackColor = colors.pillBg,
-        )
-      }
-
-      if (status == DownloadStatus.READY && !job.localUri.isNullOrBlank()) {
-        Surface(
-          onClick = { onOpenSavedFile(job.localUri) },
-          shape = RoundedCornerShape(10.dp),
-          color = colors.successTint.copy(alpha = 0.18f),
-          border = BorderStroke(1.dp, colors.successTint.copy(alpha = 0.4f)),
-          modifier = Modifier.testTag("save_open_file_button"),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.FolderOpen,
-              contentDescription = null,
-              tint = colors.successTint,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = "Save / Open File",
-              style = MaterialTheme.typography.labelLarge,
-              color = colors.textPrimary,
             )
           }
         }

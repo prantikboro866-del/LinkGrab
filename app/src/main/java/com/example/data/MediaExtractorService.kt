@@ -45,13 +45,17 @@ class MediaExtractorService(private val appContext: Context) {
     private const val MAX_DURATION_SECONDS = 3600L // 60 min cap
     private const val MAX_FILE_SIZE_BYTES = 500L * 1024L * 1024L // 500 MB cap
 
-    private const val UA_DEFAULT = "LinkGrab/1.0 Android"
+    private const val UA_DEFAULT =
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
     private const val UA_ANDROID_VR =
-      "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+      "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val UA_ANDROID_CREATOR =
+      "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14; en_US) gzip"
     private const val UA_IOS =
       "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X; en_US)"
     private const val UA_ANDROID =
       "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip"
+    private const val CHUNK_SIZE_BYTES = 2L * 1024L * 1024L
   }
 
   private val ssrfSafeDns =
@@ -186,6 +190,7 @@ class MediaExtractorService(private val appContext: Context) {
     url: String,
     host: String,
     hasBackend: Boolean,
+    skipUserAgent: String? = null,
   ): FetchedMediaInfo? {
     val videoId = extractYouTubeVideoId(url)
     val playlistId = extractYouTubePlaylistId(url)
@@ -225,13 +230,22 @@ class MediaExtractorService(private val appContext: Context) {
         InnertubeClientConfig(
           clientName = "ANDROID_VR",
           clientNameHeaderId = "28",
-          clientVersion = "1.60.19",
+          clientVersion = "1.62.27",
           userAgent = UA_ANDROID_VR,
           deviceMake = "Oculus",
           deviceModel = "Quest 3",
           osName = "Android",
           osVersion = "12L",
           androidSdkVersion = 32,
+        ),
+        InnertubeClientConfig(
+          clientName = "ANDROID_CREATOR",
+          clientNameHeaderId = "14",
+          clientVersion = "24.30.100",
+          userAgent = UA_ANDROID_CREATOR,
+          osName = "Android",
+          osVersion = "14",
+          androidSdkVersion = 34,
         ),
         InnertubeClientConfig(
           clientName = "IOS",
@@ -255,6 +269,7 @@ class MediaExtractorService(private val appContext: Context) {
       )
 
     for (cfg in clients) {
+      if (skipUserAgent != null && cfg.userAgent == skipUserAgent) continue
       val extracted = queryInnertubePlayer(targetVideoId, url, host, playlistItems, cfg, hasBackend)
       if (extracted != null) {
         return extracted
@@ -372,17 +387,13 @@ class MediaExtractorService(private val appContext: Context) {
           .filter { it.mimeType.contains("audio/mp4") }
           .sortedByDescending { it.bitrate }
 
-      val bestAudio = adaptiveAudioM4a.firstOrNull()
-      val probeUrl = muxed.firstOrNull()?.url ?: bestAudio?.url ?: return null
-      if (!verifyStreamReachable(probeUrl, cfg.userAgent)) {
-        return null
-      }
-
+      val bestAudio =
+        adaptiveAudioM4a.firstOrNull { verifyStreamReachable(it.url, cfg.userAgent) }
       val choices = mutableListOf<FormatChoice>()
 
       fun addVideoQuality(quality: MediaQuality, targetHeight: Int) {
         val muxedMatch = muxed.firstOrNull { it.height in (targetHeight - 40)..(targetHeight + 40) }
-        if (muxedMatch != null) {
+        if (muxedMatch != null && verifyStreamReachable(muxedMatch.url, cfg.userAgent)) {
           choices.add(
             FormatChoice(
               format = MediaFormat.MP4,
@@ -400,7 +411,11 @@ class MediaExtractorService(private val appContext: Context) {
           adaptiveVideoMp4
             .filter { it.height in (targetHeight - 60)..(targetHeight + 60) }
             .maxByOrNull { it.bitrate }
-        if (adaptiveMatch != null && bestAudio != null) {
+        if (
+          adaptiveMatch != null &&
+          bestAudio != null &&
+          verifyStreamReachable(adaptiveMatch.url, cfg.userAgent)
+        ) {
           val estSize =
             if (adaptiveMatch.contentLength != null && bestAudio.contentLength != null) {
               formatFileSize(adaptiveMatch.contentLength + bestAudio.contentLength)
@@ -427,18 +442,23 @@ class MediaExtractorService(private val appContext: Context) {
 
       // Fallback if video has unusual height (e.g. vertical Shorts)
       if (choices.isEmpty() && muxed.isNotEmpty()) {
-        val bestMuxed = muxed.maxByOrNull { it.height }!!
-        choices.add(
-          FormatChoice(
-            format = MediaFormat.MP4,
-            quality = if (bestMuxed.height >= 680) MediaQuality.Q_720P else MediaQuality.Q_360P,
-            sizeLabel = bestMuxed.contentLength?.let(::formatFileSize),
-            available = true,
-            directVideoUrl = bestMuxed.url,
-            directAudioUrl = null,
-            requestUserAgent = cfg.userAgent,
+        val bestMuxed =
+          muxed
+            .sortedByDescending { it.height }
+            .firstOrNull { verifyStreamReachable(it.url, cfg.userAgent) }
+        if (bestMuxed != null) {
+          choices.add(
+            FormatChoice(
+              format = MediaFormat.MP4,
+              quality = if (bestMuxed.height >= 680) MediaQuality.Q_720P else MediaQuality.Q_360P,
+              sizeLabel = bestMuxed.contentLength?.let(::formatFileSize),
+              available = true,
+              directVideoUrl = bestMuxed.url,
+              directAudioUrl = null,
+              requestUserAgent = cfg.userAgent,
+            )
           )
-        )
+        }
       }
 
       if (bestAudio != null) {
@@ -455,7 +475,7 @@ class MediaExtractorService(private val appContext: Context) {
         )
       }
 
-      if (hasBackend) {
+      if (hasBackend && choices.isNotEmpty()) {
         choices.add(FormatChoice(MediaFormat.MP3, MediaQuality.Q_320KBPS, null, true))
       }
 
@@ -490,11 +510,16 @@ class MediaExtractorService(private val appContext: Context) {
         Request.Builder()
           .url(streamUrl)
           .header("User-Agent", userAgent)
-          .header("Range", "bytes=0-0")
+          .header("Accept", "*/*")
+          .header("Accept-Encoding", "identity")
+          .header("Range", "bytes=0-4095")
           .get()
           .build()
       client.newCall(req).execute().use { resp ->
-        resp.isSuccessful || resp.code == 206
+        if (!resp.isSuccessful && resp.code != 206) return false
+        val bodyStream = resp.body?.byteStream() ?: return false
+        val probeBuf = ByteArray(64)
+        bodyStream.read(probeBuf) > 0
       }
     } catch (_: Exception) {
       false
@@ -592,6 +617,8 @@ class MediaExtractorService(private val appContext: Context) {
       Request.Builder()
         .url("https://player.vimeo.com/video/$vimeoId/config")
         .header("User-Agent", UA_DEFAULT)
+        .header("Referer", "https://vimeo.com/")
+        .header("Accept", "application/json")
         .build()
     return try {
       client.newCall(req).execute().use { resp ->
@@ -752,6 +779,8 @@ class MediaExtractorService(private val appContext: Context) {
         .url(url)
         .head()
         .header("User-Agent", UA_DEFAULT)
+        .header("Accept", "*/*")
+        .header("Referer", "https://$host/")
         .build()
 
     var contentType = ""
@@ -761,6 +790,24 @@ class MediaExtractorService(private val appContext: Context) {
         if (response.isSuccessful) {
           contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
           contentLength = response.header("Content-Length")?.toLongOrNull()
+        }
+      }
+      if (contentType.isBlank()) {
+        val rangeReq =
+          Request.Builder()
+            .url(url)
+            .header("User-Agent", UA_DEFAULT)
+            .header("Accept", "*/*")
+            .header("Range", "bytes=0-0")
+            .get()
+            .build()
+        client.newCall(rangeReq).execute().use { resp ->
+          if (resp.isSuccessful || resp.code == 206) {
+            contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+            contentLength =
+              parseContentRangeTotal(resp.header("Content-Range"))
+                ?: resp.header("Content-Length")?.toLongOrNull()
+          }
         }
       }
     } catch (_: Exception) {
@@ -910,7 +957,9 @@ class MediaExtractorService(private val appContext: Context) {
     val req =
       Request.Builder()
         .url(url)
-        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) LinkGrab/1.0")
+        .header("User-Agent", UA_DEFAULT)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9")
         .build()
     return try {
       client.newCall(req).execute().use { resp ->
@@ -1018,6 +1067,91 @@ class MediaExtractorService(private val appContext: Context) {
       }
     }
 
+  private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+  suspend fun downloadMediaChoice(
+    sourceUrl: String,
+    selectedChoice: FormatChoice?,
+    directMediaUrl: String?,
+    fileTitle: String,
+    format: MediaFormat,
+    quality: MediaQuality,
+    onProgress: suspend (Int) -> Unit,
+  ): Result<String> =
+    withContext(Dispatchers.IO) {
+      val firstAttempt =
+        executeChoiceDownload(
+          selectedChoice = selectedChoice,
+          directMediaUrl = directMediaUrl,
+          fallbackUrl = sourceUrl,
+          fileTitle = fileTitle,
+          format = format,
+          onProgress = onProgress,
+        )
+      if (firstAttempt.isSuccess) return@withContext firstAttempt
+
+      val err = firstAttempt.exceptionOrNull()
+      val isForbidden =
+        (err as? HttpStatusException)?.code == 403 ||
+          err?.message?.contains("403", ignoreCase = true) == true
+      val host = Uri.parse(sourceUrl).host?.lowercase(Locale.US).orEmpty()
+
+      if (isForbidden && isYouTubeHost(host)) {
+        Log.w(TAG, "Got HTTP 403 on YouTube stream; refreshing via alternate Innertube clients")
+        val refreshed =
+          tryExtractYouTube(
+            url = sourceUrl,
+            host = host,
+            hasBackend = false,
+            skipUserAgent = selectedChoice?.requestUserAgent,
+          )
+        if (refreshed != null && refreshed.availableFormats.isNotEmpty()) {
+          val retryChoice =
+            refreshed.availableFormats.firstOrNull { it.format == format && it.quality == quality }
+              ?: refreshed.availableFormats.firstOrNull { it.format == format }
+              ?: refreshed.availableFormats.first()
+          return@withContext executeChoiceDownload(
+            selectedChoice = retryChoice,
+            directMediaUrl = refreshed.directMediaUrl,
+            fallbackUrl = sourceUrl,
+            fileTitle = fileTitle,
+            format = retryChoice.format,
+            onProgress = onProgress,
+          )
+        }
+      }
+      firstAttempt
+    }
+
+  private suspend fun executeChoiceDownload(
+    selectedChoice: FormatChoice?,
+    directMediaUrl: String?,
+    fallbackUrl: String,
+    fileTitle: String,
+    format: MediaFormat,
+    onProgress: suspend (Int) -> Unit,
+  ): Result<String> {
+    val userAgent = selectedChoice?.requestUserAgent ?: UA_DEFAULT
+    if (selectedChoice?.directVideoUrl != null && selectedChoice.directAudioUrl != null) {
+      return downloadMuxedToDevice(
+        videoUrl = selectedChoice.directVideoUrl,
+        audioUrl = selectedChoice.directAudioUrl,
+        userAgent = userAgent,
+        fileTitle = fileTitle,
+        onProgress = onProgress,
+      )
+    }
+    val streamUrl =
+      selectedChoice?.directVideoUrl ?: selectedChoice?.directAudioUrl ?: directMediaUrl ?: fallbackUrl
+    return downloadToDevice(
+      downloadUrl = streamUrl,
+      fileTitle = fileTitle,
+      format = format,
+      userAgent = userAgent,
+      onProgress = onProgress,
+    )
+  }
+
   suspend fun downloadMuxedToDevice(
     videoUrl: String,
     audioUrl: String,
@@ -1060,71 +1194,19 @@ class MediaExtractorService(private val appContext: Context) {
     onProgress: suspend (Int) -> Unit,
   ): Result<String> =
     withContext(Dispatchers.IO) {
+      val tempFile = File.createTempFile("lg_dl_", ".${format.extension}", appContext.cacheDir)
       try {
-        val validation = UrlSafetyValidator.validate(downloadUrl)
-        if (validation is UrlValidationResult.Invalid) {
-          return@withContext Result.failure(IllegalArgumentException(validation.reason))
+        downloadUrlToFile(downloadUrl, userAgent, tempFile) { pct ->
+          onProgress((5 + (pct * 0.85f)).toInt())
         }
-        val valid = validation as UrlValidationResult.Valid
-
-        val req =
-          Request.Builder()
-            .url(valid.normalizedUrl)
-            .header("User-Agent", userAgent)
-            .build()
-
-        client.newCall(req).execute().use { resp ->
-          if (!resp.isSuccessful) {
-            return@withContext Result.failure(IOException("Download failed with HTTP ${resp.code}"))
-          }
-          val body = resp.body ?: return@withContext Result.failure(IOException("Empty response body"))
-          val totalBytes = body.contentLength()
-          if (totalBytes > MAX_FILE_SIZE_BYTES) {
-            return@withContext Result.failure(IllegalArgumentException("File exceeds 500 MB limit."))
-          }
-
-          val safeFileName =
-            sanitizeFileName(fileTitle) + "_" + System.currentTimeMillis() + "." + format.extension
-          val mimeType = mimeTypeFor(format)
-
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = appContext.contentResolver
-            val contentValues =
-              ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, safeFileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LinkGrab")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-              }
-            val itemUri =
-              resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                ?: return@withContext Result.failure(IOException("Unable to create Downloads entry."))
-
-            try {
-              resolver.openOutputStream(itemUri)?.use { output ->
-                streamWithProgress(body.byteStream(), output, totalBytes, onProgress)
-              } ?: throw IOException("Unable to open output stream")
-
-              val completedValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-              resolver.update(itemUri, completedValues, null, null)
-              Result.success(itemUri.toString())
-            } catch (e: Exception) {
-              resolver.delete(itemUri, null, null)
-              throw e
-            }
-          } else {
-            val dir =
-              File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "LinkGrab")
-                .apply { mkdirs() }
-            val outFile = File(dir, safeFileName)
-            FileOutputStream(outFile).use { output ->
-              streamWithProgress(body.byteStream(), output, totalBytes, onProgress)
-            }
-            Result.success(Uri.fromFile(outFile).toString())
-          }
-        }
+        onProgress(95)
+        val savedUri = writeFileToDownloads(tempFile, fileTitle, format)
+        onProgress(100)
+        Result.success(savedUri)
       } catch (e: Exception) {
         Result.failure(e)
+      } finally {
+        tempFile.delete()
       }
     }
 
@@ -1138,16 +1220,190 @@ class MediaExtractorService(private val appContext: Context) {
     if (validation is UrlValidationResult.Invalid) {
       throw IllegalArgumentException(validation.reason)
     }
-    val req = Request.Builder().url((validation as UrlValidationResult.Valid).normalizedUrl).header("User-Agent", userAgent).build()
-    client.newCall(req).execute().use { resp ->
-      if (!resp.isSuccessful) throw IOException("Stream failed with HTTP ${resp.code}")
+    val valid = validation as UrlValidationResult.Valid
+    val normalizedUrl = valid.normalizedUrl
+    val isGoogleVideo = valid.host.contains("googlevideo.com")
+
+    // Attempt 1: Single GET with matching UA (and Referer for standard CDNs)
+    val attempt1Code =
+      trySingleGetToFile(
+        url = normalizedUrl,
+        userAgent = userAgent,
+        referer = if (isGoogleVideo) null else "https://${valid.host}/",
+        dest = dest,
+        onProgress = onProgress,
+      )
+    if (attempt1Code == 200 || attempt1Code == 206) return
+
+    // Attempt 2: For standard CDNs returning 403, retry with browser UA and without Referer
+    if (attempt1Code == 403 && !isGoogleVideo) {
+      val attempt2Code =
+        trySingleGetToFile(
+          url = normalizedUrl,
+          userAgent = UA_DEFAULT,
+          referer = null,
+          dest = dest,
+          onProgress = onProgress,
+        )
+      if (attempt2Code == 200 || attempt2Code == 206) return
+    }
+
+    // Attempt 3: Chunked Range header download (bypasses single-GET CDN / googlevideo 403 throttling)
+    if (attempt1Code == 403 || attempt1Code == 416 || isGoogleVideo) {
+      val chunkHeaderOk =
+        tryChunkedRangeToFile(
+          url = normalizedUrl,
+          userAgent = userAgent,
+          useQueryRange = false,
+          dest = dest,
+          onProgress = onProgress,
+        )
+      if (chunkHeaderOk) return
+
+      if (isGoogleVideo) {
+        val chunkQueryOk =
+          tryChunkedRangeToFile(
+            url = normalizedUrl,
+            userAgent = userAgent,
+            useQueryRange = true,
+            dest = dest,
+            onProgress = onProgress,
+          )
+        if (chunkQueryOk) return
+      }
+    }
+
+    val msg =
+      if (attempt1Code == 403) {
+        "Download blocked (HTTP 403). Try another quality/format, or set your yt-dlp Cloud Run URL in Settings."
+      } else {
+        "Download failed with HTTP $attempt1Code"
+      }
+    throw HttpStatusException(attempt1Code, msg)
+  }
+
+  private suspend fun trySingleGetToFile(
+    url: String,
+    userAgent: String,
+    referer: String?,
+    dest: File,
+    onProgress: suspend (Int) -> Unit,
+  ): Int {
+    val builder =
+      Request.Builder()
+        .url(url)
+        .header("User-Agent", userAgent)
+        .header("Accept", "*/*")
+        .header("Accept-Encoding", "identity")
+    if (referer != null) {
+      builder.header("Referer", referer)
+    }
+    client.newCall(builder.build()).execute().use { resp ->
+      if (!resp.isSuccessful) return resp.code
       val body = resp.body ?: throw IOException("Empty stream body")
       val total = body.contentLength()
       if (total > MAX_FILE_SIZE_BYTES) throw IllegalArgumentException("File exceeds 500 MB limit.")
       FileOutputStream(dest).use { out ->
         streamWithProgress(body.byteStream(), out, total, onProgress)
       }
+      return resp.code
     }
+  }
+
+  private suspend fun tryChunkedRangeToFile(
+    url: String,
+    userAgent: String,
+    useQueryRange: Boolean,
+    dest: File,
+    onProgress: suspend (Int) -> Unit,
+  ): Boolean {
+    return try {
+      var offset = 0L
+      var totalSize =
+        if (useQueryRange) Uri.parse(url).getQueryParameter("clen")?.toLongOrNull() ?: -1L
+        else -1L
+      FileOutputStream(dest).use { out ->
+        while (true) {
+          val end =
+            if (totalSize > 0L) minOf(offset + CHUNK_SIZE_BYTES - 1L, totalSize - 1L)
+            else offset + CHUNK_SIZE_BYTES - 1L
+          val chunkUrl =
+            if (useQueryRange) {
+              val sep = if (url.contains('?')) "&" else "?"
+              "$url${sep}range=$offset-$end"
+            } else {
+              url
+            }
+          val reqBuilder =
+            Request.Builder()
+              .url(chunkUrl)
+              .header("User-Agent", userAgent)
+              .header("Accept", "*/*")
+              .header("Accept-Encoding", "identity")
+          if (!useQueryRange) {
+            reqBuilder.header("Range", "bytes=$offset-$end")
+          }
+          var finishedFullBody = false
+          var reachedEof = false
+          var chunkBytesRead = 0L
+          client.newCall(reqBuilder.build()).execute().use { resp ->
+            if (offset > 0L && resp.code == 416) {
+              reachedEof = true
+              return@use
+            }
+            if (!resp.isSuccessful && resp.code != 206) {
+              return false
+            }
+            val body = resp.body ?: return false
+            if (resp.code == 200 && offset == 0L && !useQueryRange) {
+              val len = body.contentLength()
+              if (len > MAX_FILE_SIZE_BYTES) throw IllegalArgumentException("File exceeds 500 MB limit.")
+              streamWithProgress(body.byteStream(), out, len, onProgress)
+              finishedFullBody = true
+              return@use
+            }
+            if (totalSize <= 0L) {
+              totalSize = parseContentRangeTotal(resp.header("Content-Range")) ?: -1L
+              if (totalSize > MAX_FILE_SIZE_BYTES) {
+                throw IllegalArgumentException("File exceeds 500 MB limit.")
+              }
+            }
+            val buf = ByteArray(16 * 1024)
+            body.byteStream().use { src ->
+              while (true) {
+                val read = src.read(buf)
+                if (read == -1) break
+                out.write(buf, 0, read)
+                chunkBytesRead += read
+                offset += read
+                if (offset > MAX_FILE_SIZE_BYTES) {
+                  throw IOException("Stream exceeded 500 MB safety limit.")
+                }
+              }
+            }
+            if (totalSize > 0L) {
+              onProgress(((offset * 100L) / totalSize).toInt().coerceIn(5, 98))
+            }
+          }
+          if (finishedFullBody || reachedEof) break
+          if (chunkBytesRead == 0L) break
+          if (totalSize > 0L && offset >= totalSize) break
+          if (totalSize <= 0L && chunkBytesRead < CHUNK_SIZE_BYTES) break
+        }
+        out.flush()
+      }
+      onProgress(100)
+      dest.length() > 0L
+    } catch (e: IllegalArgumentException) {
+      throw e
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun parseContentRangeTotal(contentRange: String?): Long? {
+    if (contentRange.isNullOrBlank()) return null
+    return contentRange.substringAfter('/', "").trim().toLongOrNull()
   }
 
   private fun muxVideoAndAudio(videoFile: File, audioFile: File, outputFile: File) {

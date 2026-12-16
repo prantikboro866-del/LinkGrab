@@ -68,6 +68,7 @@ import com.example.model.UserSettings
 import com.example.security.UrlSafetyValidator
 import com.example.security.UrlValidationResult
 import com.example.ui.components.AuthDialog
+import com.example.ui.components.DownloadProgressIndicatorCard
 import com.example.ui.components.HelpDialog
 import com.example.ui.components.HeroInputCard
 import com.example.ui.components.HistoryScreen
@@ -309,7 +310,8 @@ private fun AuthenticatedLinkGrabApp(
   val profile = (profileState as? UiState.Success)?.data
   val settings = profile?.settings ?: UserSettings()
   val downloads = (downloadsState as? UiState.Success)?.data.orEmpty()
-  val activeJob = downloads.firstOrNull { it.id == uiState.activeJobId }
+  val activeDocJob by viewModel.activeJobFlow.collectAsStateWithLifecycle()
+  val activeJob = activeDocJob ?: downloads.firstOrNull { it.id == uiState.activeJobId }
 
   val openSavedUri: (String) -> Unit = { uriString ->
     val viewIntent =
@@ -380,7 +382,17 @@ private fun AuthenticatedLinkGrabApp(
               onSelectAllPlaylist = viewModel::setAllPlaylistItemsSelected,
               onStartDownload = viewModel::startDownloadAfterConsentCheck,
               onOpenSavedFile = openSavedUri,
+              onRetryJob = viewModel::redownloadJob,
+              onDismissProgress = viewModel::dismissActiveJob,
               onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+            )
+          } else if (!uiState.isFetching && activeJob != null) {
+            DownloadProgressIndicatorCard(
+              job = activeJob,
+              onOpenSavedFile = openSavedUri,
+              onRetry = viewModel::redownloadJob,
+              onDismiss = viewModel::dismissActiveJob,
+              showJobHeaderTitle = true,
             )
           }
         }

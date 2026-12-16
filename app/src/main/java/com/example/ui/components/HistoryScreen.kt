@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -33,9 +35,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +69,8 @@ fun HistoryScreen(
 ) {
   BackHandler(onBack = onBack)
   val colors = LinkGrabTheme.colors
+  val context = LocalContext.current
+  var selectedFilter by remember { mutableStateOf<DownloadStatus?>(null) }
 
   Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
     Row(
@@ -116,49 +126,127 @@ fun HistoryScreen(
       }
       is UiState.Success -> {
         val items = downloadsState.data
+        val storageSummary by
+          produceState(initialValue = HistoryStorageSummary(), key1 = items) {
+            value = computeCompletedStorageSummary(context.applicationContext, items)
+          }
+
         if (items.isEmpty()) {
-          Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.glassCardBg,
-            border = BorderStroke(1.dp, colors.glassCardBorder),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier.padding(32.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(10.dp),
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HistoryStorageSummaryCard(summary = storageSummary)
+            Surface(
+              shape = RoundedCornerShape(22.dp),
+              color = colors.glassCardBg,
+              border = BorderStroke(1.dp, colors.glassCardBorder),
+              modifier = Modifier.fillMaxWidth(),
             ) {
-              Icon(
-                imageVector = Icons.Rounded.History,
-                contentDescription = null,
-                tint = colors.historyTint,
-                modifier = Modifier.size(40.dp),
-              )
-              Text(
-                text = "No downloads yet",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-              )
-              Text(
-                text = "Paste a supported media link on the home screen to start saving files.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-              )
+              Column(
+                modifier = Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.History,
+                  contentDescription = null,
+                  tint = colors.historyTint,
+                  modifier = Modifier.size(40.dp),
+                )
+                Text(
+                  text = "No downloads yet",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = colors.textPrimary,
+                )
+                Text(
+                  text = "Paste a supported media link on the home screen to start saving files.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = colors.textSecondary,
+                )
+              }
             }
           }
         } else {
+          val filteredItems =
+            when (selectedFilter) {
+              null -> items
+              DownloadStatus.PROCESSING ->
+                items.filter {
+                  it.statusEnum == DownloadStatus.PROCESSING || it.statusEnum == DownloadStatus.QUEUED
+                }
+              else -> items.filter { it.statusEnum == selectedFilter }
+            }
+
           LazyColumn(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.testTag("history_list"),
           ) {
-            items(items, key = { it.id }) { job ->
-              HistoryJobCard(
-                job = job,
-                onRedownload = { onRedownload(job) },
-                onDelete = { onDeleteJob(job.id) },
-                onOpenFile = { uri -> onOpenSavedFile(uri) },
-              )
+            item(key = "history_summary_dashboard") {
+              HistoryStorageSummaryCard(summary = storageSummary)
+            }
+
+            item(key = "history_filter_chips") {
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                val filters =
+                  listOf(
+                    null to "All (${items.size})",
+                    DownloadStatus.READY to "Ready (${items.count { it.statusEnum == DownloadStatus.READY }})",
+                    DownloadStatus.PROCESSING to "Active (${items.count { it.statusEnum == DownloadStatus.PROCESSING || it.statusEnum == DownloadStatus.QUEUED }})",
+                    DownloadStatus.FAILED to "Failed (${items.count { it.statusEnum == DownloadStatus.FAILED }})",
+                  )
+                filters.forEach { (statusOpt, label) ->
+                  val isSelected = selectedFilter == statusOpt
+                  Surface(
+                    onClick = { selectedFilter = statusOpt },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else colors.pillBg,
+                    border =
+                      BorderStroke(
+                        1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary else colors.pillBorder,
+                      ),
+                    modifier = Modifier.testTag("history_filter_${statusOpt?.wireValue ?: "all"}"),
+                  ) {
+                    Text(
+                      text = label,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (isSelected) MaterialTheme.colorScheme.primary else colors.textSecondary,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                  }
+                }
+              }
+            }
+
+            if (filteredItems.isEmpty()) {
+              item(key = "history_filtered_empty") {
+                Surface(
+                  shape = RoundedCornerShape(18.dp),
+                  color = colors.glassCardBg,
+                  border = BorderStroke(1.dp, colors.glassCardBorder),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Text(
+                    text = "No downloads match this status filter.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(20.dp),
+                  )
+                }
+              }
+            } else {
+              items(filteredItems, key = { it.id }) { job ->
+                HistoryJobCard(
+                  job = job,
+                  onRedownload = { onRedownload(job) },
+                  onDelete = { onDeleteJob(job.id) },
+                  onOpenFile = { uri -> onOpenSavedFile(uri) },
+                )
+              }
             }
           }
         }
@@ -234,6 +322,15 @@ private fun HistoryJobCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+          if (job.uploader.isNotBlank()) {
+            Text(
+              text = job.uploader,
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.textSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -272,6 +369,10 @@ private fun HistoryJobCard(
         }
       }
 
+      if (status == DownloadStatus.QUEUED || status == DownloadStatus.PROCESSING) {
+        CompactJobProgressStrip(job = job)
+      }
+
       if (!job.error.isNullOrBlank() && status == DownloadStatus.FAILED) {
         Text(
           text = job.error,
@@ -288,18 +389,27 @@ private fun HistoryJobCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         if (status == DownloadStatus.READY && !job.localUri.isNullOrBlank()) {
-          TextButton(onClick = { onOpenFile(job.localUri) }) {
+          TextButton(
+            onClick = { onOpenFile(job.localUri) },
+            modifier = Modifier.testTag("history_open_${job.id}"),
+          ) {
             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text("Open")
           }
         }
-        TextButton(onClick = onRedownload) {
+        TextButton(
+          onClick = onRedownload,
+          modifier = Modifier.testTag("history_redownload_${job.id}"),
+        ) {
           Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(modifier = Modifier.width(4.dp))
           Text("Re-download")
         }
-        IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+        IconButton(
+          onClick = onDelete,
+          modifier = Modifier.size(48.dp).testTag("history_delete_${job.id}"),
+        ) {
           Icon(
             imageVector = Icons.Rounded.DeleteOutline,
             contentDescription = "Delete download record",

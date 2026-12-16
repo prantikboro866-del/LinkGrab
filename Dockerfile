@@ -1,15 +1,16 @@
-FROM python:3.12-slim
+FROM node:20-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends python3 ffmpeg curl ca-certificates && \
+    curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
+    chmod a+rx /usr/local/bin/yt-dlp && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY cloud-run-ytdlp/package.json ./
+RUN npm install --omit=dev
+COPY cloud-run-ytdlp/server.js ./
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY fastapi_app.py .
-
-EXPOSE 8000
-
-CMD ["sh", "-c", "exec uvicorn fastapi_app:app --host 0.0.0.0 --port ${PORT:-8000}"]
+ENV PORT=8080
+EXPOSE 8080
+CMD ["node", "server.js"]

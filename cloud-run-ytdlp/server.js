@@ -78,6 +78,17 @@ function verifySecret(req, res, next) {
   return next();
 }
 
+app.get("/", (_req, res) => {
+  return res.status(200).json({
+    status: "success",
+    message: "LinkGrab API is running!",
+  });
+});
+
+app.get("/health", (_req, res) => {
+  return res.status(200).json({ status: "ok" });
+});
+
 app.post("/extract", verifySecret, async (req, res) => {
   try {
     const safeUrl = await assertSafePublicUrl(req.body?.url);
@@ -160,4 +171,37 @@ app.post("/download", verifySecret, async (req, res) => {
 });
 
 const port = Number(process.env.PORT || 8080);
-app.listen(port, () => console.log(`yt-dlp extractor listening on ${port}`));
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new RangeError("PORT must be an integer between 1 and 65535");
+}
+
+const server = app.listen(port, "0.0.0.0", () => {
+  console.log(`yt-dlp extractor listening on 0.0.0.0:${port}`);
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received; closing HTTP server`);
+
+  const shutdownTimeout = setTimeout(() => {
+    console.error("HTTP server did not close before shutdown timeout");
+    process.exit(1);
+  }, 10000);
+  shutdownTimeout.unref();
+
+  server.close((error) => {
+    clearTimeout(shutdownTimeout);
+    if (error) {
+      console.error("Failed to close HTTP server:", error);
+      process.exitCode = 1;
+      return;
+    }
+    process.exit(0);
+  });
+  server.closeAllConnections?.();
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
