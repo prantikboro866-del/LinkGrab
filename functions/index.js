@@ -24,13 +24,17 @@ async function authenticateRequest(req) {
 }
 
 exports.fetchMediaInfo = onRequest({ cors: false, timeoutSeconds: 60 }, async (req, res) => {
+  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   try {
-    if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
     await authenticateRequest(req);
-    if (!YTDLP_SERVICE_URL) {
-      return res.status(503).json({ error: "YTDLP_SERVICE_URL not configured" });
-    }
+  } catch (err) {
+    return res.status(401).json({ error: err.message || "Unauthorized" });
+  }
+  if (!YTDLP_SERVICE_URL) {
+    return res.status(503).json({ error: "YTDLP_SERVICE_URL not configured" });
+  }
 
+  try {
     const resp = await fetch(`${YTDLP_SERVICE_URL.replace(/\/$/, "")}/extract`, {
       method: "POST",
       headers: {
@@ -39,10 +43,16 @@ exports.fetchMediaInfo = onRequest({ cors: false, timeoutSeconds: 60 }, async (r
       },
       body: JSON.stringify({ url: req.body?.url }),
     });
-    const data = await resp.json();
+    const text = await resp.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text || `Upstream returned HTTP ${resp.status}` };
+    }
     return res.status(resp.status).json(data);
   } catch (err) {
-    return res.status(401).json({ error: err.message || "Unauthorized" });
+    return res.status(502).json({ error: err.message || "Upstream extractor unreachable" });
   }
 });
 
