@@ -103,7 +103,7 @@ class MediaExtractorService(private val appContext: Context) {
         }
         val valid = validation as UrlValidationResult.Valid
 
-        // 1. Optional custom Render / Cloud Functions / Cloud Run yt-dlp backend (HTTPS)
+        // 1. Centralized Render Web Service yt-dlp backend (HTTPS)
         val httpsBackend = normalizeHttpsBackendUrl(customBackendUrl)
         var backendFailure: Throwable? = null
         if (httpsBackend != null) {
@@ -814,13 +814,42 @@ class MediaExtractorService(private val appContext: Context) {
     return optString(key).trim().takeIf { it.isNotEmpty() }
   }
 
+  private fun sanitizeUserFacingError(raw: String): String {
+    val trimmed = raw.trim()
+    val looksTechnical =
+      trimmed.contains("/tmp/", ignoreCase = true) ||
+        trimmed.contains("linkgrab_jobs", ignoreCase = true) ||
+        trimmed.contains("Command failed:", ignoreCase = true) ||
+        trimmed.contains("yt-dlp -U", ignoreCase = true) ||
+        trimmed.contains("--audio-quality", ignoreCase = true) ||
+        trimmed.contains("ERROR: [", ignoreCase = true)
+    return if (looksTechnical) {
+      "Unable to extract media from this URL. Please try again."
+    } else {
+      trimmed.take(220)
+    }
+  }
+
   private fun formatBackendHttpError(code: Int, body: String): String {
-    val apiError = runCatching { JSONObject(body).optNonBlankString("error") }.getOrNull()
-    if (!apiError.isNullOrBlank()) return apiError
+    val parsed = runCatching { JSONObject(body) }.getOrNull()
+    val nestedErrorMsg = parsed?.optJSONObject("error")?.optNonBlankString("message")
+    if (!nestedErrorMsg.isNullOrBlank()) {
+      return sanitizeUserFacingError(nestedErrorMsg)
+    }
+    val legacyError =
+      parsed
+        ?.takeIf { it.optJSONObject("error") == null }
+        ?.optNonBlankString("error")
+        ?: parsed?.optNonBlankString("message")
+    if (!legacyError.isNullOrBlank()) {
+      return sanitizeUserFacingError(legacyError)
+    }
     return when (code) {
       400 -> "Invalid or unsupported media URL (HTTP 400)."
       401 -> "Authentication required or unauthorized (HTTP 401)."
       404 -> "Backend endpoint or media file not found (HTTP 404)."
+      413 -> "This media file exceeds the 500 MB safety limit (HTTP 413)."
+      422 -> "Unable to extract media information from this URL (HTTP 422)."
       500 -> "LinkGrab server encountered an internal error (HTTP 500)."
       502, 503, 504 -> "LinkGrab server is starting up or temporarily unavailable (HTTP $code). Please try again."
       else -> "LinkGrab server returned HTTP $code."
@@ -845,6 +874,33 @@ class MediaExtractorService(private val appContext: Context) {
       backendClient.newCall(ping).execute().close()
     }
   }
+
+  private data class RuntimeDiagSnapshot(
+    val ytDlpVersion: String? = null,
+    val ffmpegAvailable: Boolean? = null,
+    val jsRuntime: String? = null,
+  )
+
+  private fun fetchRuntimeDiagnostics(backendBaseUrl: String): RuntimeDiagSnapshot? =
+    runCatching {
+      val req =
+        Request.Builder()
+          .url("$backendBaseUrl/diagnostics")
+          .header("Accept", "application/json")
+          .header("Cache-Control", "no-cache")
+          .get()
+          .build()
+      backendClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        val json = JSONObject(raw)
+        RuntimeDiagSnapshot(
+          ytDlpVersion = json.optNonBlankString("yt_dlp_version"),
+          ffmpegAvailable =
+            if (json.has("ffmpeg_available")) json.optBoolean("ffmpeg_available") else null,
+          jsRuntime = json.optNonBlankString("js_runtime"),
+        )
+      }
+    }.getOrNull()
 
   suspend fun checkBackendHealth(
     backendBaseUrl: String = UserSettings.DEFAULT_BACKEND_BASE_URL,
@@ -925,6 +981,7 @@ class MediaExtractorService(private val appContext: Context) {
             val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L)
 
             return@withContext if (resp.isSuccessful) {
+              val diag = fetchRuntimeDiagnostics(targetUrl)
               ApiHealthReport(
                 endpointUrl = targetUrl,
                 httpStatusCode = resp.code,
@@ -937,6 +994,9 @@ class MediaExtractorService(private val appContext: Context) {
                 isHealthy = true,
                 isTimedOut = false,
                 errorMessage = null,
+                ytDlpVersion = diag?.ytDlpVersion,
+                ffmpegAvailable = diag?.ffmpegAvailable,
+                jsRuntime = diag?.jsRuntime,
               )
             } else {
               ApiHealthReport(
@@ -1690,7 +1750,7 @@ class MediaExtractorService(private val appContext: Context) {
 
     val msg =
       if (attempt1Code == 403) {
-        "Download blocked (HTTP 403). Try another quality/format, or set your yt-dlp Cloud Run URL in Settings."
+        "Download blocked (HTTP 403). Try another quality/format, or verify your Render backend URL in Settings."
       } else {
         "Download failed with HTTP $attempt1Code"
       }

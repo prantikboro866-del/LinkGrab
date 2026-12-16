@@ -287,7 +287,7 @@ class LinkGrabViewModel(
 
     if (media.requiresCloudBackend && backendUrl.isBlank()) {
       showToast(
-        "Set your yt-dlp Cloud Run endpoint URL in Settings to download from this platform."
+        "Set your Render backend URL in Settings to download from this platform."
       )
       return
     }
@@ -383,7 +383,7 @@ class LinkGrabViewModel(
       val inspected = extractor.fetchMediaInfo(job.url, backendUrl, idToken).getOrNull()
       if (backendUrl.isBlank() && (inspected?.requiresCloudBackend == true)) {
         showToast(
-          "This platform link requires your yt-dlp Cloud Run endpoint URL in Settings."
+          "This platform link requires your Render backend URL in Settings."
         )
         return@launch
       }

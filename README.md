@@ -1,36 +1,27 @@
 # LinkGrab v1.0
 
-LinkGrab is a Material 3 Jetpack Compose Android application backed by Firebase Authentication (Google Sign-In via Jetpack Credential Manager) and Cloud Firestore, paired with an optional Cloud Functions + Cloud Run (`yt-dlp` + `ffmpeg`) backend.
+LinkGrab is a Material 3 Jetpack Compose Android application backed by Firebase Authentication (Google Sign-In via Jetpack Credential Manager) and Cloud Firestore, paired with a Render Web Service Docker backend (`yt-dlp[default]` + `deno` + `ffmpeg`).
 
 ## Features
 - **Dark & Light Glassmorphism UI**: Deep navy (`#050816`) radial-glow aesthetic with gradient typography, loading skeletons, snackbar notifications, and persisted theme preference.
 - **Google Sign-In & Auth Gating**: Credential Manager `GetSignInWithGoogleOption` + silent auto sign-in (`GetGoogleIdOption`), legal copyright acknowledgment, and isolated per-user Firestore data.
 - **URL Inspection & SSRF Protection**: Blocks `localhost`, loopback, private RFC1918, and link-local/metadata IP addresses both at input validation and DNS resolution.
-- **Direct Media Downloads & Optional `yt-dlp` Cloud Run**: Inspects direct MP4/MP3/M4A links and oEmbed/OpenGraph metadata natively, streams downloads to `Downloads/LinkGrab` via `MediaStore`, and supports delegating platform/playlist transcoding to your Cloud Run `yt-dlp` backend.
+- **Direct Media Downloads & Render `yt-dlp` Backend**: Inspects direct MP4/MP3 links and delegates YouTube/playlist extraction and transcoding (MP4 `1080p`/`720p`/`360p` and MP3 `320kbps`/`256kbps`) to the Dockerized Render Web Service.
+- **Render API Diagnostics**: Built-in `ApiHealthDiagnosticScreen` verifies `GET /`, `GET /health`, and `GET /diagnostics` with cold-start awareness.
 - **Real-Time Firestore Job Tracking & History**: Syncs job state (`queued -> processing -> ready | failed`), enforces a 10 downloads/hour per-user rate limit, and supports re-download, open, and delete actions.
 
 ## Setup & Deployment
 
 1. **Firebase Project & Auth**
    - Enable **Google Sign-In** in Firebase Authentication.
-   - Ensure **Cloud Firestore** and **Cloud Storage** (optional, for Cloud Functions temporary outputs with a 1-hour lifecycle delete rule) are enabled on the Blaze plan if deploying Cloud Functions.
-2. **Deploy Security Rules**
-   ```bash
-   firebase deploy --only firestore:rules,firestore:indexes,storage
-   ```
-3. **Deploy Optional Cloud Run `yt-dlp` Service**
-   ```bash
-   cd cloud-run-ytdlp
-   gcloud run deploy linkgrab-ytdlp --source . --region asia-southeast1 --no-allow-unauthenticated
-   ```
-4. **Deploy Cloud Functions (2nd Gen, Node 20)**
-   ```bash
-   cd functions && npm install
-   YTDLP_SERVICE_URL="https://your-cloud-run-url" firebase deploy --only functions
-   ```
-   Paste the deployed Cloud Functions base URL into **LinkGrab -> Settings -> yt-dlp Cloud Functions / Cloud Run URL**.
-5. **Run Locally with Firebase Emulator Suite**
-   ```bash
-   firebase emulators:start --only firestore --project demo-no-project
-   FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
-   ```
+   - Ensure **Cloud Firestore** is enabled and deploy rules:
+     ```bash
+     firebase deploy --only firestore:rules,firestore:indexes
+     ```
+2. **Deploy Render Web Service (Docker)**
+   - Service Type: **Web Service**
+   - Environment / Runtime: **Docker** (`./Dockerfile` or `render.yaml`)
+   - Health Check Path: `/health`
+   - Optional Secret Env Var: `LINKGRAB_API_SECRET`
+3. **Configure Android API Base URL**
+   - Centralized in `.env.example` (`API_BASE_URL=https://linkgrab-1.onrender.com`), exposed via `BuildConfig.API_BASE_URL` and `UserSettings.DEFAULT_BACKEND_BASE_URL`.

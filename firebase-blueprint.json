@@ -22,7 +22,7 @@
         },
         "backendBaseUrl": {
           "type": "string",
-          "description": "Optional Cloud Functions / Cloud Run yt-dlp endpoint URL"
+          "description": "Centralized Render Web Service yt-dlp endpoint URL"
         }
       },
       "required": ["themeMode", "defaultFormat", "defaultQuality", "backendBaseUrl"]

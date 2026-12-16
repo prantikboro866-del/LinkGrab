@@ -186,7 +186,8 @@ fun ApiHealthDiagnosticScreen(
           color = colors.textPrimary,
         )
         EndpointRow("GET /", "Live service banner & status check")
-        EndpointRow("GET /health", "Cold-start wake-up & health probe")
+        EndpointRow("GET /health", "yt-dlp & FFmpeg readiness probe")
+        EndpointRow("GET /diagnostics", "yt-dlp version, FFmpeg & JS runtime info")
         EndpointRow("POST /fetchMediaInfo", "Extracts title, duration, and formats")
         EndpointRow("POST /createDownload", "Generates signed /files/<token> stream")
       }
@@ -545,6 +546,47 @@ private fun ApiHealthReportSection(report: ApiHealthReport) {
           },
         modifier = Modifier.weight(1f),
       )
+    }
+
+    if (report.ytDlpVersion != null || report.ffmpegAvailable != null) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        MetricTile(
+          label = "YT-DLP",
+          value = report.ytDlpVersion ?: "Unknown",
+          accent =
+            if (!report.ytDlpVersion.isNullOrBlank() && report.ytDlpVersion != "missing") {
+              colors.successTint
+            } else {
+              colors.errorTint
+            },
+          modifier = Modifier.weight(1f),
+        )
+        MetricTile(
+          label = "FFMPEG",
+          value =
+            when (report.ffmpegAvailable) {
+              true -> "Installed"
+              false -> "Missing"
+              null -> "Unknown"
+            },
+          accent =
+            when (report.ffmpegAvailable) {
+              true -> colors.successTint
+              false -> colors.errorTint
+              null -> colors.textMuted
+            },
+          modifier = Modifier.weight(1f),
+        )
+        MetricTile(
+          label = "JS RUNTIME",
+          value = report.jsRuntime ?: "Node",
+          accent = MaterialTheme.colorScheme.secondary,
+          modifier = Modifier.weight(1f),
+        )
+      }
     }
 
     // Parsed live status & message banner

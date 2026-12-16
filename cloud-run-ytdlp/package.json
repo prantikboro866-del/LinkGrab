@@ -1,13 +1,13 @@
 {
-  "name": "linkgrab-cloud-run-ytdlp",
+  "name": "linkgrab-ytdlp-api",
   "version": "1.0.0",
   "private": true,
-  "description": "LinkGrab yt-dlp API server",
+  "description": "LinkGrab yt-dlp Render Web Service API",
   "main": "server.js",
   "scripts": {
-    "start": "exec node server.js"
+    "start": "node server.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   }
 }

@@ -1,6 +1,7 @@
 package com.example.model
 
 import androidx.annotation.Keep
+import com.example.BuildConfig
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -63,8 +64,15 @@ data class UserSettings(
   val defaultQuality: String = MediaQuality.Q_720P.label,
   val backendBaseUrl: String = DEFAULT_BACKEND_BASE_URL,
 ) {
-  fun effectiveBackendUrl(): String =
-    backendBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BACKEND_BASE_URL }
+  fun effectiveBackendUrl(): String {
+    val trimmed = backendBaseUrl.trim().trimEnd('/')
+    if (trimmed.isBlank()) return DEFAULT_BACKEND_BASE_URL
+    val lower = trimmed.lowercase(java.util.Locale.US)
+    if (lower.contains(".run.app") || lower.contains(".cloudfunctions.net")) {
+      return DEFAULT_BACKEND_BASE_URL
+    }
+    return trimmed
+  }
 
   fun toMap(): Map<String, Any> =
     mapOf(
@@ -75,7 +83,8 @@ data class UserSettings(
     )
 
   companion object {
-    const val DEFAULT_BACKEND_BASE_URL = "https://linkgrab-1.onrender.com"
+    val DEFAULT_BACKEND_BASE_URL: String
+      get() = BuildConfig.API_BASE_URL.trim().trimEnd('/').ifBlank { "https://linkgrab-1.onrender.com" }
   }
 }
 
@@ -171,6 +180,9 @@ data class ApiHealthReport(
   val isHealthy: Boolean,
   val isTimedOut: Boolean = false,
   val errorMessage: String? = null,
+  val ytDlpVersion: String? = null,
+  val ffmpegAvailable: Boolean? = null,
+  val jsRuntime: String? = null,
 )
 
 sealed interface ApiHealthUiState {

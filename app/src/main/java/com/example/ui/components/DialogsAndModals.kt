@@ -413,7 +413,7 @@ fun SettingsScreen(
         }
 
         Text(
-          text = "yt-dlp Cloud Functions / Cloud Run URL (Optional)",
+          text = "Render Backend API URL",
           style = MaterialTheme.typography.titleMedium,
           color = colors.textPrimary,
         )

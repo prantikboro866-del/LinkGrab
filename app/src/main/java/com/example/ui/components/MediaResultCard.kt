@@ -261,7 +261,7 @@ fun MediaResultCard(
         }
       }
 
-      // Notice if platform link needs Cloud Run yt-dlp backend
+      // Notice if platform link needs Render yt-dlp backend
       AnimatedVisibility(visible = media.requiresCloudBackend && !hasCustomBackend) {
         Surface(
           shape = RoundedCornerShape(14.dp),

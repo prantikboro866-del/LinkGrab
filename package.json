@@ -2,12 +2,12 @@
   "name": "linkgrab-api",
   "version": "1.0.0",
   "private": true,
-  "description": "LinkGrab API server",
+  "description": "LinkGrab Render Web Service API",
   "main": "server.js",
   "scripts": {
-    "start": "exec node server.js"
+    "start": "node server.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   }
 }

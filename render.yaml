@@ -2,10 +2,9 @@ services:
   - type: web
     name: linkgrab-ytdlp
     runtime: docker
-    rootDir: cloud-run-ytdlp
     dockerfilePath: ./Dockerfile
     dockerCommand: node server.js
-    healthCheckPath: /
+    healthCheckPath: /health
     envVars:
-      - key: PORT
-        value: 10000
+      - key: NODE_ENV
+        value: production
