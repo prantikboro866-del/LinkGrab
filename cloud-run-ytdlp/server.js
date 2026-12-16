@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 const WORK_BASE = path.resolve(os.tmpdir(), "linkgrab_jobs");
 fs.mkdirSync(WORK_BASE, { recursive: true });
 
-const ALLOWED_FORMATS = new Set(["MP4", "MP3", "M4A"]);
+const ALLOWED_FORMATS = new Set(["MP4", "MP3"]);
 const ALLOWED_QUALITIES = new Set(["1080p", "720p", "360p", "320kbps", "256kbps"]);
 const MAX_DURATION_SECONDS = 3600;
 const MAX_BODY_BYTES = 32 * 1024;
@@ -149,14 +149,7 @@ function buildPublicBaseUrl(req) {
 }
 
 function mimeTypeForFormat(format) {
-  switch (format) {
-    case "MP3":
-      return "audio/mpeg";
-    case "M4A":
-      return "audio/mp4";
-    default:
-      return "video/mp4";
-  }
+  return format === "MP3" ? "audio/mpeg" : "video/mp4";
 }
 
 async function runExtract(body) {
@@ -192,7 +185,7 @@ async function runExtract(body) {
       { format: "MP4", quality: "720p", available: true },
       { format: "MP4", quality: "360p", available: true },
       { format: "MP3", quality: "320kbps", available: true },
-      { format: "M4A", quality: "256kbps", available: true },
+      { format: "MP3", quality: "256kbps", available: true },
     ],
   };
 }
@@ -206,14 +199,20 @@ async function runDownloadToJobDir(body) {
 
   try {
     const safeUrl = await assertSafePublicUrl(body?.url);
-    const format = ALLOWED_FORMATS.has(body?.format) ? body.format : "MP4";
+    const requestedFormat =
+      typeof body?.format === "string" ? body.format.trim().toUpperCase() : "MP4";
+    if (!ALLOWED_FORMATS.has(requestedFormat)) {
+      throw new Error("Only MP3 and MP4 formats are supported");
+    }
+    const format = requestedFormat;
     const quality = ALLOWED_QUALITIES.has(body?.quality) ? body.quality : "720p";
 
     const outTemplate = path.join(jobDir, "output.%(ext)s");
-    const args = ["--no-warnings", "--max-filesize", "500M", "-o", outTemplate];
+    const args = ["--no-warnings", "--no-playlist", "--max-filesize", "500M", "-o", outTemplate];
 
-    if (format === "MP3" || format === "M4A") {
-      args.push("-x", "--audio-format", format.toLowerCase());
+    if (format === "MP3") {
+      const audioBitrate = quality === "256kbps" ? "256K" : "320K";
+      args.push("-x", "--audio-format", "mp3", "--audio-quality", audioBitrate);
     } else {
       const height = quality === "1080p" ? 1080 : quality === "360p" ? 360 : 720;
       args.push(
@@ -226,8 +225,9 @@ async function runDownloadToJobDir(body) {
     args.push("--", safeUrl);
 
     await execFileAsync("yt-dlp", args, { timeout: 240000 });
-    const files = fs.readdirSync(jobDir);
-    if (!files.length) throw new Error("No output file produced");
+    const expectedExt = format === "MP3" ? ".mp3" : ".mp4";
+    const files = fs.readdirSync(jobDir).filter((f) => f.toLowerCase().endsWith(expectedExt));
+    if (!files.length) throw new Error(`No ${format} output file produced`);
 
     const outputPath = path.resolve(jobDir, files[0]);
     if (!outputPath.startsWith(jobDir + path.sep)) {

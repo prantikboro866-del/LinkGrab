@@ -40,6 +40,7 @@ enum class AppRoute {
   HOME,
   HISTORY,
   SETTINGS,
+  DIAGNOSTICS,
 }
 
 data class LinkGrabUiState(
@@ -168,7 +169,7 @@ class LinkGrabViewModel(
     }
 
     val profile = (profileState.value as? UiState.Success)?.data
-    val backendUrl = profile?.settings?.backendBaseUrl.orEmpty()
+    val backendUrl = (profile?.settings ?: UserSettings()).effectiveBackendUrl()
 
     viewModelScope.launch {
       _uiState.update { it.copy(isFetching = true, urlValidationError = null, fetchedMedia = null, activeJobId = null) }
@@ -179,13 +180,10 @@ class LinkGrabViewModel(
           val preferredFormat = MediaFormat.fromString(profile?.settings?.defaultFormat)
           val preferredQuality = MediaQuality.fromLabel(profile?.settings?.defaultQuality)
           val candidateFormats =
-            when {
-              info.availableFormats.any { it.format == preferredFormat } ->
-                info.availableFormats.filter { it.format == preferredFormat }
-              preferredFormat == MediaFormat.MP3 &&
-                info.availableFormats.any { it.format == MediaFormat.M4A } ->
-                info.availableFormats.filter { it.format == MediaFormat.M4A }
-              else -> info.availableFormats
+            if (info.availableFormats.any { it.format == preferredFormat }) {
+              info.availableFormats.filter { it.format == preferredFormat }
+            } else {
+              info.availableFormats
             }
           val matchingFmt =
             candidateFormats.firstOrNull { it.quality == preferredQuality }
@@ -273,7 +271,7 @@ class LinkGrabViewModel(
     val format = _uiState.value.selectedFormat
     val quality = _uiState.value.selectedQuality
     val profile = (profileState.value as? UiState.Success)?.data
-    val backendUrl = profile?.settings?.backendBaseUrl.orEmpty().trim()
+    val backendUrl = (profile?.settings ?: UserSettings()).effectiveBackendUrl()
 
     val targets =
       if (media.playlistItems.isNotEmpty()) {
@@ -376,7 +374,7 @@ class LinkGrabViewModel(
       return
     }
     val profile = (profileState.value as? UiState.Success)?.data
-    val backendUrl = profile?.settings?.backendBaseUrl.orEmpty().trim()
+    val backendUrl = (profile?.settings ?: UserSettings()).effectiveBackendUrl()
     val format = MediaFormat.fromString(job.format)
     val quality = MediaQuality.fromLabel(job.quality)
 
@@ -393,11 +391,6 @@ class LinkGrabViewModel(
       val matchingChoice =
         inspected?.availableFormats?.firstOrNull { it.format == format && it.quality == quality }
           ?: inspected?.availableFormats?.firstOrNull { it.format == format }
-          ?: if (format == MediaFormat.MP3) {
-            inspected?.availableFormats?.firstOrNull { it.format == MediaFormat.M4A }
-          } else {
-            null
-          }
       val effectiveFormat = matchingChoice?.format ?: format
       val effectiveQuality = matchingChoice?.quality ?: quality
 
@@ -466,17 +459,21 @@ class LinkGrabViewModel(
       when {
         backendUrl.isNotBlank() -> {
           val idToken = runCatching { currentUser.getIdToken(false).await().token }.getOrNull()
-          if (idToken.isNullOrBlank()) {
-            Result.failure(IllegalStateException("Missing authentication token for backend."))
-          } else {
-            repository.updateJobProcessing(uid, jobId, 25)
-            val backendStream =
-              extractor.requestBackendDownload(backendUrl, targetUrl, format, quality, idToken)
+          repository.updateJobProcessing(uid, jobId, 20)
+          val backendStream =
+            extractor.requestBackendDownload(backendUrl, targetUrl, format, quality, idToken)
+          val backendSaved =
             backendStream.fold(
               onSuccess = { signedUrl ->
-                var lastSyncedProgress = 25
-                extractor.downloadToDevice(signedUrl, title, format) { pct ->
-                  if (pct - lastSyncedProgress >= 20 && pct < 100) {
+                var lastSyncedProgress = 30
+                repository.updateJobProcessing(uid, jobId, 30)
+                extractor.downloadToDevice(
+                  downloadUrl = signedUrl,
+                  fileTitle = title,
+                  format = format,
+                  useBackendTimeouts = true,
+                ) { pct ->
+                  if (pct - lastSyncedProgress >= 15 && pct < 100) {
                     lastSyncedProgress = pct
                     repository.updateJobProcessing(uid, jobId, pct)
                   }
@@ -484,12 +481,38 @@ class LinkGrabViewModel(
               },
               onFailure = { Result.failure(it) },
             )
+          val canDirectFallback =
+            if (format == MediaFormat.MP3) {
+              selectedChoice?.directAudioUrl != null ||
+                directStreamUrl?.substringBefore('?')?.endsWith(".mp3", ignoreCase = true) == true
+            } else {
+              selectedChoice?.directVideoUrl != null ||
+                selectedChoice?.directAudioUrl != null ||
+                !directStreamUrl.isNullOrBlank()
+            }
+          if (backendSaved.isFailure && canDirectFallback) {
+            var lastSyncedProgress = 25
+            extractor.downloadMediaChoice(
+              sourceUrl = targetUrl,
+              selectedChoice = selectedChoice,
+              directMediaUrl = directStreamUrl,
+              fileTitle = title,
+              format = format,
+              quality = quality,
+            ) { pct ->
+              if (pct - lastSyncedProgress >= 15 && pct < 100) {
+                lastSyncedProgress = pct
+                repository.updateJobProcessing(uid, jobId, pct)
+              }
+            }
+          } else {
+            backendSaved
           }
         }
         requiresCloudBackend && selectedChoice == null && directStreamUrl.isNullOrBlank() -> {
           Result.failure(
             IllegalStateException(
-              "This platform link requires your yt-dlp Cloud Run endpoint URL in Settings. Direct MP4/MP3/M4A links download natively."
+              "This platform link requires your yt-dlp backend URL in Settings. Direct MP4/MP3 links download natively."
             )
           )
         }

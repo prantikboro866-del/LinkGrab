@@ -196,8 +196,17 @@ class LinkGrabRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
+      val trimmedUrl = settings.backendBaseUrl.trim().trimEnd('/')
+      val normalizedBackendUrl =
+        when {
+          trimmedUrl.isEmpty() -> UserSettings.DEFAULT_BACKEND_BASE_URL
+          trimmedUrl.startsWith("http://", ignoreCase = true) ->
+            "https://${trimmedUrl.removePrefix("http://").removePrefix("HTTP://")}"
+          trimmedUrl.contains("://") -> trimmedUrl
+          else -> "https://$trimmedUrl"
+        }.take(500)
       val safeSettings =
-        settings.copy(backendBaseUrl = settings.backendBaseUrl.trim().take(500))
+        settings.copy(backendBaseUrl = normalizedBackendUrl)
       db.collection("users")
         .document(uid)
         .update(

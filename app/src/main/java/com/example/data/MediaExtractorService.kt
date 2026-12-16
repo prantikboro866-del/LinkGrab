@@ -12,14 +12,17 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import com.example.model.ApiHealthReport
 import com.example.model.FetchedMediaInfo
 import com.example.model.FormatChoice
 import com.example.model.MediaFormat
 import com.example.model.MediaQuality
 import com.example.model.PlaylistEntry
+import com.example.model.UserSettings
 import com.example.security.UrlSafetyValidator
 import com.example.security.UrlValidationResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,6 +82,14 @@ class MediaExtractorService(private val appContext: Context) {
       .followSslRedirects(true)
       .build()
 
+  private val backendClient: OkHttpClient =
+    client.newBuilder()
+      .connectTimeout(60, TimeUnit.SECONDS)
+      .readTimeout(180, TimeUnit.SECONDS)
+      .writeTimeout(30, TimeUnit.SECONDS)
+      .callTimeout(210, TimeUnit.SECONDS)
+      .build()
+
   suspend fun fetchMediaInfo(
     rawUrl: String,
     customBackendUrl: String,
@@ -92,20 +103,22 @@ class MediaExtractorService(private val appContext: Context) {
         }
         val valid = validation as UrlValidationResult.Valid
 
-        // 1. Optional custom Cloud Functions / Cloud Run yt-dlp backend
-        val trimmedBackend = customBackendUrl.trim().trimEnd('/')
-        if (trimmedBackend.isNotEmpty() && !firebaseIdToken.isNullOrBlank()) {
-          val backendCheck = UrlSafetyValidator.validate(trimmedBackend)
+        // 1. Optional custom Render / Cloud Functions / Cloud Run yt-dlp backend (HTTPS)
+        val httpsBackend = normalizeHttpsBackendUrl(customBackendUrl)
+        var backendFailure: Throwable? = null
+        if (httpsBackend != null) {
+          val backendCheck = UrlSafetyValidator.validate(httpsBackend)
           if (backendCheck is UrlValidationResult.Valid) {
             val remoteResult =
-              fetchFromBackend(backendCheck.normalizedUrl, valid.normalizedUrl, firebaseIdToken)
+              fetchFromBackend(backendCheck.normalizedUrl.trimEnd('/'), valid.normalizedUrl, firebaseIdToken)
             if (remoteResult.isSuccess) return@withContext remoteResult
+            backendFailure = remoteResult.exceptionOrNull()
           }
         }
 
         // 2. Native YouTube extraction (video + playlist)
         if (isYouTubeHost(valid.host)) {
-          val ytInfo = tryExtractYouTube(valid.normalizedUrl, valid.host, hasBackend = trimmedBackend.isNotEmpty())
+          val ytInfo = tryExtractYouTube(valid.normalizedUrl, valid.host, hasBackend = httpsBackend != null)
           if (ytInfo != null) {
             return@withContext Result.success(ytInfo)
           }
@@ -119,7 +132,7 @@ class MediaExtractorService(private val appContext: Context) {
           }
         }
 
-        // 4. Direct media file inspection (MP4, WebM, MP3, M4A, etc.)
+        // 4. Direct media file inspection (MP4 and MP3 only)
         val directInfo = tryInspectDirectMedia(valid.normalizedUrl, valid.host)
         if (directInfo != null) {
           return@withContext Result.success(directInfo)
@@ -138,15 +151,28 @@ class MediaExtractorService(private val appContext: Context) {
         }
 
         Result.failure(
-          IllegalStateException(
-            "Unable to extract playable media from this URL. Try a direct MP4/MP3/M4A link, YouTube, Vimeo, or configure a Cloud Run backend in Settings."
-          )
+          backendFailure
+            ?: IllegalStateException(
+              "Unable to extract playable media from this URL. Try a direct MP4/MP3 link, YouTube, or Vimeo."
+            )
         )
       } catch (e: Exception) {
         Log.w(TAG, "Failed to fetch media info", e)
         Result.failure(e)
       }
     }
+
+  private fun normalizeHttpsBackendUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return null
+    return when {
+      trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+      trimmed.startsWith("http://", ignoreCase = true) ->
+        "https://${trimmed.removePrefix("http://").removePrefix("HTTP://")}"
+      trimmed.contains("://") -> null
+      else -> "https://$trimmed"
+    }
+  }
 
   private fun isYouTubeHost(host: String): Boolean =
     host == "youtu.be" ||
@@ -217,7 +243,8 @@ class MediaExtractorService(private val appContext: Context) {
             listOf(
               FormatChoice(MediaFormat.MP4, MediaQuality.Q_720P),
               FormatChoice(MediaFormat.MP4, MediaQuality.Q_360P),
-              FormatChoice(MediaFormat.M4A, MediaQuality.Q_256KBPS),
+              FormatChoice(MediaFormat.MP3, MediaQuality.Q_320KBPS),
+              FormatChoice(MediaFormat.MP3, MediaQuality.Q_256KBPS),
             ),
           playlistItems = playlistItems,
         )
@@ -576,22 +603,9 @@ class MediaExtractorService(private val appContext: Context) {
         }
       }
 
-      if (bestAudio != null) {
-        choices.add(
-          FormatChoice(
-            format = MediaFormat.M4A,
-            quality = MediaQuality.Q_256KBPS,
-            sizeLabel = bestAudio.contentLength?.let(::formatFileSize),
-            available = true,
-            directVideoUrl = null,
-            directAudioUrl = bestAudio.url,
-            requestUserAgent = userAgent,
-          )
-        )
-      }
-
-      if (hasBackend && choices.isNotEmpty()) {
+      if (hasBackend && (choices.isNotEmpty() || bestAudio != null)) {
         choices.add(FormatChoice(MediaFormat.MP3, MediaQuality.Q_320KBPS, null, true))
+        choices.add(FormatChoice(MediaFormat.MP3, MediaQuality.Q_256KBPS, null, true))
       }
 
       if (choices.isEmpty()) return null
@@ -795,92 +809,331 @@ class MediaExtractorService(private val appContext: Context) {
     }
   }
 
+  private fun JSONObject.optNonBlankString(key: String): String? {
+    if (isNull(key)) return null
+    return optString(key).trim().takeIf { it.isNotEmpty() }
+  }
+
+  private fun formatBackendHttpError(code: Int, body: String): String {
+    val apiError = runCatching { JSONObject(body).optNonBlankString("error") }.getOrNull()
+    if (!apiError.isNullOrBlank()) return apiError
+    return when (code) {
+      400 -> "Invalid or unsupported media URL (HTTP 400)."
+      401 -> "Authentication required or unauthorized (HTTP 401)."
+      404 -> "Backend endpoint or media file not found (HTTP 404)."
+      500 -> "LinkGrab server encountered an internal error (HTTP 500)."
+      502, 503, 504 -> "LinkGrab server is starting up or temporarily unavailable (HTTP $code). Please try again."
+      else -> "LinkGrab server returned HTTP $code."
+    }
+  }
+
+  private fun formatBackendNetworkError(e: Exception): String =
+    when (e) {
+      is java.net.SocketTimeoutException ->
+        "Server timed out while waking up or processing media. Render free instances can take up to 60s on cold start—please retry."
+      is java.net.UnknownHostException ->
+        "Cannot resolve LinkGrab server hostname. Check your internet connection."
+      is java.net.ConnectException ->
+        "Unable to connect to LinkGrab server. Check your internet connection and retry."
+      else -> e.localizedMessage ?: "Network request to LinkGrab server failed."
+    }
+
+  private fun warmUpBackendHealth(backendBaseUrl: String) {
+    runCatching {
+      val ping = Request.Builder().url("$backendBaseUrl/health").get().build()
+      backendClient.newCall(ping).execute().close()
+    }
+  }
+
+  suspend fun checkBackendHealth(
+    backendBaseUrl: String = UserSettings.DEFAULT_BACKEND_BASE_URL,
+    onColdStartRetry: (suspend (String) -> Unit)? = null,
+  ): ApiHealthReport =
+    withContext(Dispatchers.IO) {
+      val startedAtMs = System.currentTimeMillis()
+      val normalizedInput = normalizeHttpsBackendUrl(backendBaseUrl)
+      if (normalizedInput == null) {
+        return@withContext ApiHealthReport(
+          endpointUrl = backendBaseUrl.ifBlank { UserSettings.DEFAULT_BACKEND_BASE_URL },
+          httpStatusCode = null,
+          apiStatus = null,
+          apiMessage = null,
+          rawResponseBody = "",
+          latencyMs = 0L,
+          coldStartRetried = false,
+          checkedAtEpochMs = System.currentTimeMillis(),
+          isHealthy = false,
+          errorMessage = "Invalid backend URL. Enter a valid https:// host.",
+        )
+      }
+
+      val validation = UrlSafetyValidator.validate(normalizedInput)
+      if (validation is UrlValidationResult.Invalid) {
+        return@withContext ApiHealthReport(
+          endpointUrl = normalizedInput,
+          httpStatusCode = null,
+          apiStatus = null,
+          apiMessage = null,
+          rawResponseBody = "",
+          latencyMs = 0L,
+          coldStartRetried = false,
+          checkedAtEpochMs = System.currentTimeMillis(),
+          isHealthy = false,
+          errorMessage = validation.reason,
+        )
+      }
+
+      val targetUrl = (validation as UrlValidationResult.Valid).normalizedUrl.trimEnd('/')
+      var coldStartRetried = false
+      var lastHttpCode: Int? = null
+      var lastBody = ""
+      var lastErrorMsg: String? = null
+
+      for (attempt in 0 until 2) {
+        try {
+          val request =
+            Request.Builder()
+              .url(targetUrl)
+              .header("Accept", "application/json")
+              .header("Cache-Control", "no-cache")
+              .get()
+              .build()
+
+          backendClient.newCall(request).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            lastHttpCode = resp.code
+            lastBody = rawBody
+
+            if (resp.code in setOf(502, 503, 504) && attempt == 0) {
+              coldStartRetried = true
+              onColdStartRetry?.invoke(
+                "Render returned HTTP ${resp.code} while waking up. Pinging /health and retrying…"
+              )
+              warmUpBackendHealth(targetUrl)
+              delay(2500L)
+              return@use
+            }
+
+            val parsedJson = runCatching { JSONObject(rawBody) }.getOrNull()
+            val apiStatus = parsedJson?.optNonBlankString("status")
+            val apiMessage = parsedJson?.optNonBlankString("message")
+            val prettyBody =
+              parsedJson?.let { runCatching { it.toString(2) }.getOrNull() }
+                ?: rawBody.ifBlank { "(empty response body)" }
+            val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L)
+
+            return@withContext if (resp.isSuccessful) {
+              ApiHealthReport(
+                endpointUrl = targetUrl,
+                httpStatusCode = resp.code,
+                apiStatus = apiStatus ?: "ok",
+                apiMessage = apiMessage ?: "HTTP ${resp.code} OK",
+                rawResponseBody = prettyBody,
+                latencyMs = elapsedMs,
+                coldStartRetried = coldStartRetried,
+                checkedAtEpochMs = System.currentTimeMillis(),
+                isHealthy = true,
+                errorMessage = null,
+              )
+            } else {
+              ApiHealthReport(
+                endpointUrl = targetUrl,
+                httpStatusCode = resp.code,
+                apiStatus = apiStatus,
+                apiMessage = apiMessage,
+                rawResponseBody = prettyBody,
+                latencyMs = elapsedMs,
+                coldStartRetried = coldStartRetried,
+                checkedAtEpochMs = System.currentTimeMillis(),
+                isHealthy = false,
+                errorMessage = formatBackendHttpError(resp.code, rawBody),
+              )
+            }
+          }
+        } catch (e: Exception) {
+          val isRetryable =
+            attempt == 0 &&
+              (e is java.net.SocketTimeoutException || e is java.net.ConnectException)
+          if (isRetryable) {
+            coldStartRetried = true
+            onColdStartRetry?.invoke(
+              "Connection timed out on cold start. Pinging /health and retrying…"
+            )
+            warmUpBackendHealth(targetUrl)
+            delay(2000L)
+            continue
+          }
+          lastErrorMsg = formatBackendNetworkError(e)
+          break
+        }
+      }
+
+      val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L)
+      ApiHealthReport(
+        endpointUrl = targetUrl,
+        httpStatusCode = lastHttpCode,
+        apiStatus = null,
+        apiMessage = null,
+        rawResponseBody = lastBody,
+        latencyMs = elapsedMs,
+        coldStartRetried = coldStartRetried,
+        checkedAtEpochMs = System.currentTimeMillis(),
+        isHealthy = false,
+        errorMessage =
+          lastErrorMsg
+            ?: lastHttpCode?.let { formatBackendHttpError(it, lastBody) }
+            ?: "Unable to reach LinkGrab API.",
+      )
+    }
+
+  private data class BackendResponse(val code: Int, val body: String)
+
+  private fun executeBackendPostWithColdStartRetry(
+    backendBaseUrl: String,
+    path: String,
+    payloadJson: String,
+    idToken: String?,
+  ): BackendResponse {
+    var lastException: Exception? = null
+    var lastResp: BackendResponse? = null
+
+    for (attempt in 0 until 2) {
+      try {
+        val reqBuilder =
+          Request.Builder()
+            .url("${backendBaseUrl.trimEnd('/')}$path")
+            .header("Accept", "application/json")
+            .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (!idToken.isNullOrBlank()) {
+          reqBuilder.header("Authorization", "Bearer $idToken")
+        }
+        backendClient.newCall(reqBuilder.build()).execute().use { resp ->
+          val bodyStr = resp.body?.string().orEmpty()
+          val current = BackendResponse(resp.code, bodyStr)
+          lastResp = current
+          if (resp.code in setOf(502, 503, 504) && attempt == 0) {
+            warmUpBackendHealth(backendBaseUrl.trimEnd('/'))
+            Thread.sleep(2500L)
+            return@use
+          }
+          return current
+        }
+      } catch (e: Exception) {
+        lastException = e
+        val isRetryable =
+          attempt == 0 &&
+            (e is java.net.SocketTimeoutException || e is java.net.ConnectException)
+        if (isRetryable) {
+          warmUpBackendHealth(backendBaseUrl.trimEnd('/'))
+          runCatching { Thread.sleep(2000L) }
+          continue
+        }
+        throw IOException(formatBackendNetworkError(e), e)
+      }
+    }
+
+    return lastResp
+      ?: throw IOException(
+        lastException?.let(::formatBackendNetworkError) ?: "Backend request failed."
+      )
+  }
+
   private fun fetchFromBackend(
     backendBaseUrl: String,
     targetUrl: String,
-    idToken: String,
+    idToken: String?,
   ): Result<FetchedMediaInfo> {
     return try {
       val payload = JSONObject().apply { put("url", targetUrl) }.toString()
-      val request =
-        Request.Builder()
-          .url("$backendBaseUrl/fetchMediaInfo")
-          .header("Authorization", "Bearer $idToken")
-          .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-          .build()
+      val resp =
+        executeBackendPostWithColdStartRetry(
+          backendBaseUrl = backendBaseUrl,
+          path = "/fetchMediaInfo",
+          payloadJson = payload,
+          idToken = idToken,
+        )
+      if (resp.code !in 200..299) {
+        return Result.failure(IOException(formatBackendHttpError(resp.code, resp.body)))
+      }
 
-      client.newCall(request).execute().use { resp ->
-        val bodyStr = resp.body?.string().orEmpty()
-        if (!resp.isSuccessful) {
-          val errMsg =
-            runCatching { JSONObject(bodyStr).optString("error") }.getOrNull().orEmpty()
-          return Result.failure(
-            IOException(errMsg.ifBlank { "Backend returned HTTP ${resp.code}" })
-          )
-        }
-        val json = JSONObject(bodyStr)
-        val durationSec = json.optLong("durationSeconds", 0L).takeIf { it > 0L }
-        if (durationSec != null && durationSec > MAX_DURATION_SECONDS) {
-          return Result.failure(
-            IllegalArgumentException("Media exceeds the 60-minute safety duration limit.")
-          )
-        }
-        val playlistJson = json.optJSONArray("playlistItems")
-        val playlist =
-          buildList {
-            if (playlistJson != null) {
-              for (i in 0 until playlistJson.length()) {
-                val item = playlistJson.getJSONObject(i)
-                add(
-                  PlaylistEntry(
-                    id = item.optString("id", "item_$i"),
-                    title = item.optString("title", "Track ${i + 1}"),
-                    durationText = item.optString("durationText", "--:--"),
-                    url = item.optString("url", targetUrl),
-                    selected = true,
-                  )
-                )
-              }
-            }
-          }
-        val formatsJson = json.optJSONArray("formats")
-        val formats =
-          buildList {
-            if (formatsJson != null && formatsJson.length() > 0) {
-              for (i in 0 until formatsJson.length()) {
-                val f = formatsJson.getJSONObject(i)
-                add(
-                  FormatChoice(
-                    format = MediaFormat.fromString(f.optString("format")),
-                    quality = MediaQuality.fromLabel(f.optString("quality")),
-                    sizeLabel = f.optString("sizeLabel").takeIf { it.isNotBlank() },
-                    available = f.optBoolean("available", true),
-                  )
-                )
-              }
-            } else {
-              addAll(defaultVideoAndAudioFormats())
-            }
-          }
-
-        Result.success(
-          FetchedMediaInfo(
-            sourceUrl = targetUrl,
-            directMediaUrl = json.optString("directMediaUrl").takeIf { it.isNotBlank() },
-            title = json.optString("title", "Untitled Media").take(280),
-            uploader = json.optString("uploader", "Unknown Creator").take(180),
-            durationSeconds = durationSec,
-            durationText = durationSec?.let(::formatDuration) ?: json.optString("durationText", "Live / Unknown"),
-            thumbnailUrl = json.optString("thumbnail").takeIf { it.isNotBlank() },
-            sourceHost = json.optString("sourceHost", "Cloud Extractor"),
-            isDirectDownloadable = true,
-            requiresCloudBackend = false,
-            availableFormats = formats,
-            playlistItems = playlist,
-            contentLengthBytes = json.optLong("contentLengthBytes", 0L).takeIf { it > 0L },
-          )
+      val json = JSONObject(resp.body)
+      val durationSec =
+        if (json.isNull("durationSeconds")) null
+        else json.optLong("durationSeconds", 0L).takeIf { it > 0L }
+      if (durationSec != null && durationSec > MAX_DURATION_SECONDS) {
+        return Result.failure(
+          IllegalArgumentException("Media exceeds the 60-minute safety duration limit.")
         )
       }
+
+      val playlistJson = json.optJSONArray("playlistItems")
+      val playlist =
+        buildList {
+          if (playlistJson != null) {
+            for (i in 0 until playlistJson.length()) {
+              val item = playlistJson.optJSONObject(i) ?: continue
+              add(
+                PlaylistEntry(
+                  id = item.optNonBlankString("id") ?: "item_$i",
+                  title = item.optNonBlankString("title") ?: "Track ${i + 1}",
+                  durationText = item.optNonBlankString("durationText") ?: "--:--",
+                  url = item.optNonBlankString("url") ?: targetUrl,
+                  selected = true,
+                )
+              )
+            }
+          }
+        }
+
+      val formatsJson = json.optJSONArray("formats")
+      val formats =
+        buildList {
+          if (formatsJson != null && formatsJson.length() > 0) {
+            for (i in 0 until formatsJson.length()) {
+              val f = formatsJson.optJSONObject(i) ?: continue
+              val parsedFormat =
+                when (f.optNonBlankString("format")?.uppercase(Locale.US)) {
+                  "MP4" -> MediaFormat.MP4
+                  "MP3" -> MediaFormat.MP3
+                  else -> null
+                } ?: continue
+              add(
+                FormatChoice(
+                  format = parsedFormat,
+                  quality = MediaQuality.fromLabel(f.optNonBlankString("quality")),
+                  sizeLabel = f.optNonBlankString("sizeLabel"),
+                  available = f.optBoolean("available", true),
+                )
+              )
+            }
+          }
+          if (isEmpty()) {
+            addAll(defaultVideoAndAudioFormats())
+          }
+        }.distinctBy { it.format to it.quality }
+
+      Result.success(
+        FetchedMediaInfo(
+          sourceUrl = targetUrl,
+          directMediaUrl = json.optNonBlankString("directMediaUrl"),
+          title = (json.optNonBlankString("title") ?: "Untitled Media").take(280),
+          uploader = (json.optNonBlankString("uploader") ?: "Unknown Creator").take(180),
+          durationSeconds = durationSec,
+          durationText =
+            durationSec?.let(::formatDuration)
+              ?: json.optNonBlankString("durationText")
+              ?: "Live / Unknown",
+          thumbnailUrl = json.optNonBlankString("thumbnail"),
+          sourceHost = json.optNonBlankString("sourceHost") ?: "LinkGrab API",
+          isDirectDownloadable = true,
+          requiresCloudBackend = false,
+          availableFormats = formats,
+          playlistItems = playlist,
+          contentLengthBytes =
+            if (json.isNull("contentLengthBytes")) null
+            else json.optLong("contentLengthBytes", 0L).takeIf { it > 0L },
+        )
+      )
     } catch (e: Exception) {
       Result.failure(e)
     }
@@ -888,9 +1141,7 @@ class MediaExtractorService(private val appContext: Context) {
 
   private fun tryInspectDirectMedia(url: String, host: String): FetchedMediaInfo? {
     val lowerPath = url.substringBefore('?').lowercase(Locale.US)
-    val looksLikeMediaExt =
-      listOf(".mp4", ".m4v", ".webm", ".mov", ".mp3", ".m4a", ".aac", ".ogg", ".wav")
-        .any { lowerPath.endsWith(it) }
+    val looksLikeMediaExt = lowerPath.endsWith(".mp4") || lowerPath.endsWith(".mp3")
 
     val headRequest =
       Request.Builder()
@@ -932,19 +1183,11 @@ class MediaExtractorService(private val appContext: Context) {
       if (!looksLikeMediaExt) return null
     }
 
-    val isVideo =
-      contentType.startsWith("video/") ||
-        lowerPath.endsWith(".mp4") ||
-        lowerPath.endsWith(".webm") ||
-        lowerPath.endsWith(".mov") ||
-        lowerPath.endsWith(".m4v")
+    val isVideo = contentType.startsWith("video/mp4") || lowerPath.endsWith(".mp4")
     val isAudio =
-      contentType.startsWith("audio/") ||
-        lowerPath.endsWith(".mp3") ||
-        lowerPath.endsWith(".m4a") ||
-        lowerPath.endsWith(".aac") ||
-        lowerPath.endsWith(".ogg") ||
-        lowerPath.endsWith(".wav")
+      contentType.startsWith("audio/mpeg") ||
+        contentType.startsWith("audio/mp3") ||
+        lowerPath.endsWith(".mp3")
 
     if (!isVideo && !isAudio) return null
 
@@ -981,10 +1224,9 @@ class MediaExtractorService(private val appContext: Context) {
     val sizeLabel = contentLength?.let(::formatFileSize)
     val formats =
       if (isAudio && !isVideo) {
-        val primaryFmt = if (lowerPath.endsWith(".m4a")) MediaFormat.M4A else MediaFormat.MP3
         listOf(
           FormatChoice(
-            format = primaryFmt,
+            format = MediaFormat.MP3,
             quality = MediaQuality.Q_320KBPS,
             sizeLabel = sizeLabel,
             available = true,
@@ -1111,16 +1353,10 @@ class MediaExtractorService(private val appContext: Context) {
               tryInspectDirectMedia(v.normalizedUrl, v.host)
                 ?: if (
                   resolved.contains(".mp4", true) ||
-                  resolved.contains(".m4a", true) ||
-                  resolved.contains(".mp3", true) ||
-                  resolved.contains(".webm", true)
+                  resolved.contains(".mp3", true)
                 ) {
                   val fallbackFmt =
-                    when {
-                      resolved.contains(".mp3", true) -> MediaFormat.MP3
-                      resolved.contains(".m4a", true) -> MediaFormat.M4A
-                      else -> MediaFormat.MP4
-                    }
+                    if (resolved.contains(".mp3", true)) MediaFormat.MP3 else MediaFormat.MP4
                   val fallbackQuality =
                     if (fallbackFmt.isAudioOnly) MediaQuality.Q_320KBPS else MediaQuality.Q_720P
                   FetchedMediaInfo(
@@ -1180,10 +1416,21 @@ class MediaExtractorService(private val appContext: Context) {
     targetUrl: String,
     format: MediaFormat,
     quality: MediaQuality,
-    idToken: String,
+    idToken: String?,
   ): Result<String> =
     withContext(Dispatchers.IO) {
       try {
+        val httpsBase =
+          normalizeHttpsBackendUrl(backendBaseUrl)
+            ?: return@withContext Result.failure(
+              IllegalArgumentException("Invalid backend URL. Use an https:// URL.")
+            )
+        val baseCheck = UrlSafetyValidator.validate(httpsBase)
+        if (baseCheck is UrlValidationResult.Invalid) {
+          return@withContext Result.failure(IllegalArgumentException(baseCheck.reason))
+        }
+        val normalizedBase = (baseCheck as UrlValidationResult.Valid).normalizedUrl.trimEnd('/')
+
         val payload =
           JSONObject()
             .apply {
@@ -1193,26 +1440,29 @@ class MediaExtractorService(private val appContext: Context) {
             }
             .toString()
 
-        val req =
-          Request.Builder()
-            .url("${backendBaseUrl.trimEnd('/')}/createDownload")
-            .header("Authorization", "Bearer $idToken")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-        client.newCall(req).execute().use { resp ->
-          val body = resp.body?.string().orEmpty()
-          if (!resp.isSuccessful) {
-            val err = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
-            return@withContext Result.failure(IOException(err.ifBlank { "Backend download failed (${resp.code})" }))
-          }
-          val signedUrl = JSONObject(body).optString("downloadUrl")
-          if (signedUrl.isBlank()) {
-            Result.failure(IOException("Backend did not return a downloadUrl."))
-          } else {
-            Result.success(signedUrl)
-          }
+        val resp =
+          executeBackendPostWithColdStartRetry(
+            backendBaseUrl = normalizedBase,
+            path = "/createDownload",
+            payloadJson = payload,
+            idToken = idToken,
+          )
+        if (resp.code !in 200..299) {
+          return@withContext Result.failure(IOException(formatBackendHttpError(resp.code, resp.body)))
         }
+
+        val rawUrl = JSONObject(resp.body).optNonBlankString("downloadUrl")
+        if (rawUrl.isNullOrBlank()) {
+          return@withContext Result.failure(IOException("Backend did not return a downloadUrl."))
+        }
+        val resolvedUrl =
+          when {
+            rawUrl.startsWith("/") -> "$normalizedBase$rawUrl"
+            rawUrl.startsWith("http://", ignoreCase = true) ->
+              "https://${rawUrl.removePrefix("http://").removePrefix("HTTP://")}"
+            else -> rawUrl
+          }
+        Result.success(resolvedUrl)
       } catch (e: Exception) {
         Result.failure(e)
       }
@@ -1342,14 +1592,15 @@ class MediaExtractorService(private val appContext: Context) {
     fileTitle: String,
     format: MediaFormat,
     userAgent: String = UA_DEFAULT,
+    useBackendTimeouts: Boolean = false,
     onProgress: suspend (Int) -> Unit,
   ): Result<String> =
     withContext(Dispatchers.IO) {
       val tempFile = File.createTempFile("lg_dl_", ".${format.extension}", appContext.cacheDir)
       try {
-        downloadUrlToFile(downloadUrl, userAgent, tempFile) { pct ->
+        downloadUrlToFile(downloadUrl, userAgent, tempFile, useBackendTimeouts, onProgress = { pct ->
           onProgress((5 + (pct * 0.85f)).toInt())
-        }
+        })
         onProgress(95)
         val savedUri = writeFileToDownloads(tempFile, fileTitle, format)
         onProgress(100)
@@ -1365,6 +1616,7 @@ class MediaExtractorService(private val appContext: Context) {
     url: String,
     userAgent: String,
     dest: File,
+    useBackendTimeouts: Boolean = false,
     onProgress: suspend (Int) -> Unit,
   ) {
     val validation = UrlSafetyValidator.validate(url)
@@ -1374,6 +1626,7 @@ class MediaExtractorService(private val appContext: Context) {
     val valid = validation as UrlValidationResult.Valid
     val normalizedUrl = valid.normalizedUrl
     val isGoogleVideo = valid.host.contains("googlevideo.com")
+    val httpClient = if (useBackendTimeouts) backendClient else client
 
     // Attempt 1: Single GET with matching UA (and Referer for standard CDNs)
     val attempt1Code =
@@ -1382,6 +1635,7 @@ class MediaExtractorService(private val appContext: Context) {
         userAgent = userAgent,
         referer = if (isGoogleVideo) null else "https://${valid.host}/",
         dest = dest,
+        httpClient = httpClient,
         onProgress = onProgress,
       )
     if (attempt1Code == 200 || attempt1Code == 206) return
@@ -1394,6 +1648,7 @@ class MediaExtractorService(private val appContext: Context) {
           userAgent = UA_DEFAULT,
           referer = null,
           dest = dest,
+          httpClient = httpClient,
           onProgress = onProgress,
         )
       if (attempt2Code == 200 || attempt2Code == 206) return
@@ -1438,6 +1693,7 @@ class MediaExtractorService(private val appContext: Context) {
     userAgent: String,
     referer: String?,
     dest: File,
+    httpClient: OkHttpClient = client,
     onProgress: suspend (Int) -> Unit,
   ): Int {
     val builder =
@@ -1449,7 +1705,7 @@ class MediaExtractorService(private val appContext: Context) {
     if (referer != null) {
       builder.header("Referer", referer)
     }
-    client.newCall(builder.build()).execute().use { resp ->
+    httpClient.newCall(builder.build()).execute().use { resp ->
       if (!resp.isSuccessful) return resp.code
       val body = resp.body ?: throw IOException("Empty stream body")
       val total = body.contentLength()
@@ -1607,7 +1863,7 @@ class MediaExtractorService(private val appContext: Context) {
         info.offset = 0
         info.size = sampleSize
         info.presentationTimeUs = videoExtractor.sampleTime
-        info.flags = videoExtractor.sampleFlags
+        info.flags = extractorFlagsToCodecFlags(videoExtractor.sampleFlags)
         mux.writeSampleData(muxVideoTrack, buffer, info)
         videoExtractor.advance()
       }
@@ -1619,7 +1875,7 @@ class MediaExtractorService(private val appContext: Context) {
         info.offset = 0
         info.size = sampleSize
         info.presentationTimeUs = audioExtractor.sampleTime
-        info.flags = audioExtractor.sampleFlags
+        info.flags = extractorFlagsToCodecFlags(audioExtractor.sampleFlags)
         mux.writeSampleData(muxAudioTrack, buffer, info)
         audioExtractor.advance()
       }
@@ -1630,6 +1886,17 @@ class MediaExtractorService(private val appContext: Context) {
       runCatching { videoExtractor.release() }
       runCatching { audioExtractor.release() }
     }
+  }
+
+  private fun extractorFlagsToCodecFlags(sampleFlags: Int): Int {
+    var codecFlags = 0
+    if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+      codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+    }
+    if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+      codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+    }
+    return codecFlags
   }
 
   private fun writeFileToDownloads(source: File, fileTitle: String, format: MediaFormat): String {
@@ -1672,7 +1939,6 @@ class MediaExtractorService(private val appContext: Context) {
     when (format) {
       MediaFormat.MP4 -> "video/mp4"
       MediaFormat.MP3 -> "audio/mpeg"
-      MediaFormat.M4A -> "audio/mp4"
     }
 
   private suspend fun streamWithProgress(
@@ -1762,13 +2028,13 @@ class MediaExtractorService(private val appContext: Context) {
       FormatChoice(MediaFormat.MP4, MediaQuality.Q_720P, null, true),
       FormatChoice(MediaFormat.MP4, MediaQuality.Q_360P, null, true),
       FormatChoice(MediaFormat.MP3, MediaQuality.Q_320KBPS, null, true),
-      FormatChoice(MediaFormat.M4A, MediaQuality.Q_256KBPS, null, true),
+      FormatChoice(MediaFormat.MP3, MediaQuality.Q_256KBPS, null, true),
     )
 
   private fun defaultAudioFormats(): List<FormatChoice> =
     listOf(
       FormatChoice(MediaFormat.MP3, MediaQuality.Q_320KBPS, null, true),
-      FormatChoice(MediaFormat.M4A, MediaQuality.Q_256KBPS, null, true),
+      FormatChoice(MediaFormat.MP3, MediaQuality.Q_256KBPS, null, true),
     )
 
   private fun formatDuration(seconds: Long): String {

@@ -42,7 +42,6 @@ import com.example.model.DownloadJob
 import com.example.model.DownloadStatus
 import com.example.model.MediaFormat
 import com.example.ui.theme.BrandBlue
-import com.example.ui.theme.BrandCyan
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.LinkGrabTheme
 import java.io.File
@@ -152,7 +151,6 @@ private fun colorForFormat(format: MediaFormat): Color =
   when (format) {
     MediaFormat.MP4 -> BrandBlue
     MediaFormat.MP3 -> BrandPink
-    MediaFormat.M4A -> BrandCyan
   }
 
 @Composable
@@ -279,7 +277,7 @@ fun HistoryStorageSummaryCard(
         }
       }
 
-      // Format Breakdown Tiles (MP4, MP3, M4A)
+      // Format Breakdown Tiles (MP4, MP3)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

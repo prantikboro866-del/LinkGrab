@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -65,6 +66,7 @@ fun LinkGrabNavbar(
   onSignInClick: () -> Unit,
   onToggleTheme: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenDiagnostics: () -> Unit,
   onSignOut: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -300,6 +302,16 @@ fun LinkGrabNavbar(
                 onClick = {
                   menuExpanded = false
                   onOpenSettings()
+                },
+              )
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.api_diagnostics_label)) },
+                leadingIcon = {
+                  Icon(Icons.Rounded.MonitorHeart, contentDescription = null)
+                },
+                onClick = {
+                  menuExpanded = false
+                  onOpenDiagnostics()
                 },
               )
               DropdownMenuItem(

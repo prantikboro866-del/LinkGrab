@@ -62,11 +62,14 @@ import com.example.auth.signOutUser
 import com.example.data.LinkGrabRepository
 import com.example.data.MediaExtractorService
 import com.example.data.ThemePreferences
+import com.example.model.ApiHealthUiState
 import com.example.model.ThemeMode
 import com.example.model.UiState
 import com.example.model.UserSettings
 import com.example.security.UrlSafetyValidator
 import com.example.security.UrlValidationResult
+import com.example.ui.components.ApiHealthDiagnosticScreen
+import com.example.ui.components.ApiStatusPill
 import com.example.ui.components.AuthDialog
 import com.example.ui.components.DownloadProgressIndicatorCard
 import com.example.ui.components.HelpDialog
@@ -80,6 +83,7 @@ import com.example.ui.components.MediaResultSkeleton
 import com.example.ui.components.PrivacyDialog
 import com.example.ui.components.SettingsScreen
 import com.example.ui.theme.LinkGrabTheme
+import com.example.ui.viewmodel.ApiHealthViewModel
 import com.example.ui.viewmodel.AppRoute
 import com.example.ui.viewmodel.LinkGrabViewModel
 import com.google.firebase.Firebase
@@ -138,6 +142,21 @@ private fun LinkGrabRoot(
   val auth = remember { Firebase.auth }
   val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
+  val apiHealthViewModel: ApiHealthViewModel =
+    viewModel(
+      factory =
+        viewModelFactory {
+          initializer {
+            val app =
+              checkNotNull(this[APPLICATION_KEY]) {
+                "APPLICATION_KEY missing from CreationExtras"
+              }
+            ApiHealthViewModel(MediaExtractorService(app.applicationContext))
+          }
+        }
+    )
+  val apiHealthState by apiHealthViewModel.healthState.collectAsStateWithLifecycle()
+
   LaunchedEffect(Unit) {
     val cm = CredentialManager.create(context)
     attemptAutoSignIn(
@@ -155,6 +174,8 @@ private fun LinkGrabRoot(
       SignedOutLinkGrabScreen(
         isDarkTheme = isDarkTheme,
         sharedUrl = sharedUrl,
+        apiHealthState = apiHealthState,
+        onRunApiHealthCheck = apiHealthViewModel::checkHealth,
         onConsumedSharedUrl = onConsumedSharedUrl,
         onToggleTheme = {
           scope.launch {
@@ -168,6 +189,8 @@ private fun LinkGrabRoot(
           currentUser = user,
           isDarkTheme = isDarkTheme,
           sharedUrl = sharedUrl,
+          apiHealthState = apiHealthState,
+          onRunApiHealthCheck = apiHealthViewModel::checkHealth,
           onConsumedSharedUrl = onConsumedSharedUrl,
         )
       }
@@ -179,6 +202,8 @@ private fun LinkGrabRoot(
 private fun SignedOutLinkGrabScreen(
   isDarkTheme: Boolean,
   sharedUrl: String?,
+  apiHealthState: ApiHealthUiState,
+  onRunApiHealthCheck: (String) -> Unit,
   onConsumedSharedUrl: () -> Unit,
   onToggleTheme: () -> Unit,
 ) {
@@ -186,11 +211,13 @@ private fun SignedOutLinkGrabScreen(
   var showAuthDialog by remember { mutableStateOf(false) }
   var showPrivacyDialog by remember { mutableStateOf(false) }
   var showHelpDialog by remember { mutableStateOf(false) }
+  var showDiagnostics by remember { mutableStateOf(false) }
   val snackbarHostState = remember { SnackbarHostState() }
 
   LaunchedEffect(sharedUrl) {
     if (!sharedUrl.isNullOrBlank()) {
       urlInput = sharedUrl
+      showDiagnostics = false
       onConsumedSharedUrl()
     }
   }
@@ -211,26 +238,38 @@ private fun SignedOutLinkGrabScreen(
         isDarkTheme = isDarkTheme,
         isHistorySelected = false,
         compactWidth = compactWidth,
-        onLogoClick = {},
+        onLogoClick = { showDiagnostics = false },
         onPrivacyClick = { showPrivacyDialog = true },
         onHelpClick = { showHelpDialog = true },
         onHistoryClick = { showAuthDialog = true },
         onSignInClick = { showAuthDialog = true },
         onToggleTheme = onToggleTheme,
         onOpenSettings = { showAuthDialog = true },
+        onOpenDiagnostics = { showDiagnostics = true },
         onSignOut = {},
       )
     },
   ) { compactLayout ->
-    HeroLandingContent(
-      urlInput = urlInput,
-      isUrlValid = isUrlValid,
-      validationError = validationError,
-      isFetching = false,
-      compactLayout = compactLayout,
-      onUrlChange = { urlInput = it },
-      onFetchClick = { showAuthDialog = true },
-    )
+    if (showDiagnostics) {
+      ApiHealthDiagnosticScreen(
+        healthState = apiHealthState,
+        configuredUrl = UserSettings.DEFAULT_BACKEND_BASE_URL,
+        onRunHealthCheck = onRunApiHealthCheck,
+        onBack = { showDiagnostics = false },
+      )
+    } else {
+      HeroLandingContent(
+        urlInput = urlInput,
+        isUrlValid = isUrlValid,
+        validationError = validationError,
+        isFetching = false,
+        compactLayout = compactLayout,
+        apiHealthState = apiHealthState,
+        onOpenDiagnostics = { showDiagnostics = true },
+        onUrlChange = { urlInput = it },
+        onFetchClick = { showAuthDialog = true },
+      )
+    }
   }
 
   if (showAuthDialog) {
@@ -252,6 +291,8 @@ private fun AuthenticatedLinkGrabApp(
   currentUser: FirebaseUser,
   isDarkTheme: Boolean,
   sharedUrl: String?,
+  apiHealthState: ApiHealthUiState,
+  onRunApiHealthCheck: (String) -> Unit,
   onConsumedSharedUrl: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -350,6 +391,7 @@ private fun AuthenticatedLinkGrabApp(
         onSignInClick = {},
         onToggleTheme = { viewModel.updateTheme(!isDarkTheme) },
         onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+        onOpenDiagnostics = { viewModel.navigateTo(AppRoute.DIAGNOSTICS) },
         onSignOut = { signOutUser(credentialManager, scope) },
       )
     },
@@ -362,6 +404,8 @@ private fun AuthenticatedLinkGrabApp(
           validationError = uiState.urlValidationError,
           isFetching = uiState.isFetching,
           compactLayout = compactLayout,
+          apiHealthState = apiHealthState,
+          onOpenDiagnostics = { viewModel.navigateTo(AppRoute.DIAGNOSTICS) },
           onUrlChange = viewModel::onUrlChanged,
           onFetchClick = viewModel::fetchMedia,
         ) {
@@ -375,7 +419,7 @@ private fun AuthenticatedLinkGrabApp(
               selectedFormat = uiState.selectedFormat,
               selectedQuality = uiState.selectedQuality,
               activeJob = activeJob,
-              hasCustomBackend = settings.backendBaseUrl.isNotBlank(),
+              hasCustomBackend = settings.effectiveBackendUrl().isNotBlank(),
               onSelectFormat = viewModel::selectFormat,
               onSelectQuality = viewModel::selectQuality,
               onTogglePlaylistItem = viewModel::togglePlaylistItem,
@@ -411,6 +455,8 @@ private fun AuthenticatedLinkGrabApp(
         SettingsScreen(
           settings = settings,
           userEmail = currentUser.email ?: profile?.email.orEmpty(),
+          apiHealthState = apiHealthState,
+          onRunApiHealthCheck = onRunApiHealthCheck,
           onBack = { viewModel.navigateTo(AppRoute.HOME) },
           onSaveSettings = viewModel::saveSettings,
           onClearHistory = viewModel::clearHistory,
@@ -419,6 +465,14 @@ private fun AuthenticatedLinkGrabApp(
               signOutUser(credentialManager, scope)
             }
           },
+        )
+      }
+      AppRoute.DIAGNOSTICS -> {
+        ApiHealthDiagnosticScreen(
+          healthState = apiHealthState,
+          configuredUrl = settings.effectiveBackendUrl(),
+          onRunHealthCheck = onRunApiHealthCheck,
+          onBack = { viewModel.navigateTo(AppRoute.HOME) },
         )
       }
     }
@@ -499,6 +553,8 @@ private fun HeroLandingContent(
   validationError: String?,
   isFetching: Boolean,
   compactLayout: Boolean,
+  apiHealthState: ApiHealthUiState,
+  onOpenDiagnostics: () -> Unit,
   onUrlChange: (String) -> Unit,
   onFetchClick: () -> Unit,
   resultSection: @Composable () -> Unit = {},
@@ -551,6 +607,11 @@ private fun HeroLandingContent(
       resultSection()
 
       Spacer(modifier = Modifier.weight(1f))
+
+      ApiStatusPill(
+        healthState = apiHealthState,
+        onClick = onOpenDiagnostics,
+      )
 
       LegalNoticeFooterCard()
     }

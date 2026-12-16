@@ -19,12 +19,14 @@ enum class ThemeMode {
 
 enum class MediaFormat(val label: String, val extension: String, val isAudioOnly: Boolean) {
   MP4("MP4 Video", "mp4", false),
-  MP3("MP3 Audio", "mp3", true),
-  M4A("M4A Audio", "m4a", true);
+  MP3("MP3 Audio", "mp3", true);
 
   companion object {
     fun fromString(raw: String?): MediaFormat =
-      entries.firstOrNull { it.name == raw } ?: MP4
+      when (raw?.trim()?.uppercase(java.util.Locale.US)) {
+        "MP3", "M4A" -> MP3
+        else -> MP4
+      }
   }
 }
 
@@ -59,8 +61,11 @@ data class UserSettings(
   val themeMode: String = ThemeMode.DARK.name,
   val defaultFormat: String = MediaFormat.MP4.name,
   val defaultQuality: String = MediaQuality.Q_720P.label,
-  val backendBaseUrl: String = "",
+  val backendBaseUrl: String = DEFAULT_BACKEND_BASE_URL,
 ) {
+  fun effectiveBackendUrl(): String =
+    backendBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BACKEND_BASE_URL }
+
   fun toMap(): Map<String, Any> =
     mapOf(
       "themeMode" to themeMode,
@@ -68,6 +73,10 @@ data class UserSettings(
       "defaultQuality" to defaultQuality,
       "backendBaseUrl" to backendBaseUrl,
     )
+
+  companion object {
+    const val DEFAULT_BACKEND_BASE_URL = "https://linkgrab-1.onrender.com"
+  }
 }
 
 @Keep
@@ -148,4 +157,31 @@ sealed interface UiState<out T> {
   data object Loading : UiState<Nothing>
   data class Success<T>(val data: T) : UiState<T>
   data class Error(val message: String) : UiState<Nothing>
+}
+
+data class ApiHealthReport(
+  val endpointUrl: String,
+  val httpStatusCode: Int?,
+  val apiStatus: String?,
+  val apiMessage: String?,
+  val rawResponseBody: String,
+  val latencyMs: Long,
+  val coldStartRetried: Boolean,
+  val checkedAtEpochMs: Long,
+  val isHealthy: Boolean,
+  val errorMessage: String? = null,
+)
+
+sealed interface ApiHealthUiState {
+  data object Idle : ApiHealthUiState
+
+  data class Checking(
+    val endpointUrl: String,
+    val elapsedSeconds: Int,
+    val isColdStartLikely: Boolean,
+    val isRetryingColdStart: Boolean,
+    val statusNote: String,
+  ) : ApiHealthUiState
+
+  data class Result(val report: ApiHealthReport) : ApiHealthUiState
 }

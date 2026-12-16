@@ -119,6 +119,11 @@ fun MediaResultSkeleton(modifier: Modifier = Modifier) {
             .clip(RoundedCornerShape(14.dp))
             .background(colors.pillBg.copy(alpha = alpha))
       )
+      Text(
+        text = "Connecting to LinkGrab API (first request may take up to 60s on cold start)…",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.textMuted,
+      )
     }
   }
 }
@@ -270,7 +275,7 @@ fun MediaResultCard(
           ) {
             Text(
               text =
-                "Metadata loaded! To transcode & download platform streams, set your yt-dlp Cloud Run endpoint in Settings (direct MP4/MP3/M4A links download natively).",
+                "Metadata loaded! To transcode & download platform streams, set your yt-dlp backend endpoint in Settings (direct MP4/MP3 links download natively).",
               style = MaterialTheme.typography.bodySmall,
               color = colors.textPrimary,
               modifier = Modifier.weight(1f),

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.onGoogleSignInClicked
+import com.example.model.ApiHealthUiState
 import com.example.model.MediaFormat
 import com.example.model.MediaQuality
 import com.example.model.ThemeMode
@@ -285,8 +286,8 @@ fun HelpDialog(onDismiss: () -> Unit) {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("1. Sign in with Google and paste or share any public media URL.")
         Text("2. Tap Fetch Media to inspect title, thumbnail, duration, and available formats.")
-        Text("3. Direct MP4, WebM, MP3, and M4A links download natively onto your phone.")
-        Text("4. For YouTube/playlist transcoding via yt-dlp + ffmpeg, deploy the included Cloud Run service and enter its URL in Settings.")
+        Text("3. Direct MP4 and MP3 links download natively onto your phone.")
+        Text("4. For YouTube/playlist extraction and MP3/MP4 transcoding via yt-dlp + ffmpeg, LinkGrab calls your Render backend (${UserSettings.DEFAULT_BACKEND_BASE_URL}).")
       }
     },
     confirmButton = {
@@ -300,6 +301,8 @@ fun HelpDialog(onDismiss: () -> Unit) {
 fun SettingsScreen(
   settings: UserSettings,
   userEmail: String,
+  apiHealthState: ApiHealthUiState,
+  onRunApiHealthCheck: (String) -> Unit,
   onBack: () -> Unit,
   onSaveSettings: (UserSettings) -> Unit,
   onClearHistory: () -> Unit,
@@ -311,7 +314,7 @@ fun SettingsScreen(
   var themeMode by remember(settings) { mutableStateOf(ThemeMode.fromString(settings.themeMode)) }
   var defaultFormat by remember(settings) { mutableStateOf(MediaFormat.fromString(settings.defaultFormat)) }
   var defaultQuality by remember(settings) { mutableStateOf(MediaQuality.fromLabel(settings.defaultQuality)) }
-  var backendUrl by remember(settings) { mutableStateOf(settings.backendBaseUrl) }
+  var backendUrl by remember(settings) { mutableStateOf(settings.effectiveBackendUrl()) }
   var confirmDeleteDialog by remember { mutableStateOf(false) }
 
   Column(
@@ -417,7 +420,7 @@ fun SettingsScreen(
         OutlinedTextField(
           value = backendUrl,
           onValueChange = { backendUrl = it },
-          placeholder = { Text("https://us-central1-your-project.cloudfunctions.net") },
+          placeholder = { Text(UserSettings.DEFAULT_BACKEND_BASE_URL) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("backend_url_input"),
         )
@@ -439,6 +442,12 @@ fun SettingsScreen(
         }
       }
     }
+
+    ApiHealthDiagnosticCard(
+      healthState = apiHealthState,
+      targetUrl = backendUrl.trim().ifBlank { UserSettings.DEFAULT_BACKEND_BASE_URL },
+      onRunHealthCheck = onRunApiHealthCheck,
+    )
 
     Surface(
       shape = RoundedCornerShape(20.dp),
