@@ -60,6 +60,7 @@ import java.util.Locale
 @Composable
 fun HistoryScreen(
   downloadsState: UiState<List<DownloadJob>>,
+  liveJobProgress: Map<String, Int> = emptyMap(),
   onBack: () -> Unit,
   onRedownload: (DownloadJob) -> Unit,
   onDeleteJob: (String) -> Unit,
@@ -105,8 +106,20 @@ fun HistoryScreen(
 
     when (downloadsState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator()
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          FirebaseSyncProgressCard(
+            sync =
+              com.example.model.FirebaseSyncProgress(
+                taskId = "history_snapshot_loading",
+                label = "Syncing download history",
+                detail = "Reading Cloud Firestore snapshot…",
+                progress = 45,
+                status = com.example.model.SyncTaskStatus.SYNCING,
+              )
+          )
         }
       }
       is UiState.Error -> {
@@ -242,6 +255,7 @@ fun HistoryScreen(
               items(filteredItems, key = { it.id }) { job ->
                 HistoryJobCard(
                   job = job,
+                  liveProgressOverride = liveJobProgress[job.id],
                   onRedownload = { onRedownload(job) },
                   onDelete = { onDeleteJob(job.id) },
                   onOpenFile = { uri -> onOpenSavedFile(uri) },
@@ -258,6 +272,7 @@ fun HistoryScreen(
 @Composable
 private fun HistoryJobCard(
   job: DownloadJob,
+  liveProgressOverride: Int? = null,
   onRedownload: () -> Unit,
   onDelete: () -> Unit,
   onOpenFile: (String) -> Unit,
@@ -370,7 +385,10 @@ private fun HistoryJobCard(
       }
 
       if (status == DownloadStatus.QUEUED || status == DownloadStatus.PROCESSING) {
-        CompactJobProgressStrip(job = job)
+        CompactJobProgressStrip(
+          job = job,
+          liveProgressOverride = liveProgressOverride,
+        )
       }
 
       if (!job.error.isNullOrBlank() && status == DownloadStatus.FAILED) {

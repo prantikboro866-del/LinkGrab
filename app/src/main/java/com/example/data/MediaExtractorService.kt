@@ -85,9 +85,17 @@ class MediaExtractorService(private val appContext: Context) {
   private val backendClient: OkHttpClient =
     client.newBuilder()
       .connectTimeout(60, TimeUnit.SECONDS)
-      .readTimeout(180, TimeUnit.SECONDS)
+      .readTimeout(240, TimeUnit.SECONDS)
       .writeTimeout(30, TimeUnit.SECONDS)
-      .callTimeout(210, TimeUnit.SECONDS)
+      .callTimeout(270, TimeUnit.SECONDS)
+      .build()
+
+  private val healthCheckClient: OkHttpClient =
+    client.newBuilder()
+      .connectTimeout(35, TimeUnit.SECONDS)
+      .readTimeout(45, TimeUnit.SECONDS)
+      .writeTimeout(15, TimeUnit.SECONDS)
+      .callTimeout(70, TimeUnit.SECONDS)
       .build()
 
   suspend fun fetchMediaInfo(
@@ -816,12 +824,16 @@ class MediaExtractorService(private val appContext: Context) {
 
   private fun sanitizeUserFacingError(raw: String): String {
     val trimmed = raw.trim()
+    if (trimmed.contains("file is larger than max-filesize", ignoreCase = true)) {
+      return "This media file exceeds the 500 MB safety limit. Try a lower quality or MP3 format."
+    }
     val looksTechnical =
       trimmed.contains("/tmp/", ignoreCase = true) ||
         trimmed.contains("linkgrab_jobs", ignoreCase = true) ||
         trimmed.contains("Command failed:", ignoreCase = true) ||
         trimmed.contains("yt-dlp -U", ignoreCase = true) ||
         trimmed.contains("--audio-quality", ignoreCase = true) ||
+        trimmed.contains("--max-filesize", ignoreCase = true) ||
         trimmed.contains("ERROR: [", ignoreCase = true)
     return if (looksTechnical) {
       "Unable to extract media from this URL. Please try again."
@@ -871,7 +883,7 @@ class MediaExtractorService(private val appContext: Context) {
   private fun warmUpBackendHealth(backendBaseUrl: String) {
     runCatching {
       val ping = Request.Builder().url("$backendBaseUrl/health").get().build()
-      backendClient.newCall(ping).execute().close()
+      healthCheckClient.newCall(ping).execute().close()
     }
   }
 
@@ -890,7 +902,7 @@ class MediaExtractorService(private val appContext: Context) {
           .header("Cache-Control", "no-cache")
           .get()
           .build()
-      backendClient.newCall(req).execute().use { resp ->
+      healthCheckClient.newCall(req).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
         val json = JSONObject(raw)
         RuntimeDiagSnapshot(
@@ -957,7 +969,7 @@ class MediaExtractorService(private val appContext: Context) {
               .get()
               .build()
 
-          backendClient.newCall(request).execute().use { resp ->
+          healthCheckClient.newCall(request).execute().use { resp ->
             val rawBody = resp.body?.string().orEmpty()
             lastHttpCode = resp.code
             lastBody = rawBody

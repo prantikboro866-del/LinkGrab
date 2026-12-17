@@ -134,6 +134,7 @@ fun MediaResultCard(
   selectedFormat: MediaFormat,
   selectedQuality: MediaQuality,
   activeJob: DownloadJob?,
+  liveJobProgress: Int? = null,
   hasCustomBackend: Boolean,
   onSelectFormat: (MediaFormat) -> Unit,
   onSelectQuality: (MediaQuality) -> Unit,
@@ -371,6 +372,7 @@ fun MediaResultCard(
           onRetry = onRetryJob,
           onDismiss = onDismissProgress,
           showJobHeaderTitle = false,
+          liveProgressOverride = liveJobProgress,
         )
       }
 
@@ -406,8 +408,9 @@ fun MediaResultCard(
               strokeWidth = 2.dp,
             )
             Spacer(modifier = Modifier.width(10.dp))
+            val ctaPct = maxOf(activeJob.progress.toInt(), liveJobProgress ?: 0).coerceIn(0, 100)
             Text(
-              text = "Processing (${activeJob.progress}%)…",
+              text = "Processing ($ctaPct%)…",
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
               color = Color.White,
             )

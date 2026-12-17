@@ -63,6 +63,7 @@ import com.example.data.LinkGrabRepository
 import com.example.data.MediaExtractorService
 import com.example.data.ThemePreferences
 import com.example.model.ApiHealthUiState
+import com.example.model.SyncTaskStatus
 import com.example.model.ThemeMode
 import com.example.model.UiState
 import com.example.model.UserSettings
@@ -72,6 +73,7 @@ import com.example.ui.components.ApiHealthDiagnosticScreen
 import com.example.ui.components.ApiStatusPill
 import com.example.ui.components.AuthDialog
 import com.example.ui.components.DownloadProgressIndicatorCard
+import com.example.ui.components.FirebaseSyncProgressCard
 import com.example.ui.components.HelpDialog
 import com.example.ui.components.HeroInputCard
 import com.example.ui.components.HistoryScreen
@@ -396,84 +398,100 @@ private fun AuthenticatedLinkGrabApp(
       )
     },
   ) { compactLayout ->
-    when (uiState.currentRoute) {
-      AppRoute.HOME -> {
-        HeroLandingContent(
-          urlInput = uiState.urlInput,
-          isUrlValid = uiState.isUrlValid,
-          validationError = uiState.urlValidationError,
-          isFetching = uiState.isFetching,
-          compactLayout = compactLayout,
-          apiHealthState = apiHealthState,
-          onOpenDiagnostics = { viewModel.navigateTo(AppRoute.DIAGNOSTICS) },
-          onUrlChange = viewModel::onUrlChanged,
-          onFetchClick = viewModel::fetchMedia,
-        ) {
-          AnimatedVisibility(visible = uiState.isFetching) {
-            MediaResultSkeleton()
+    Column(modifier = Modifier.fillMaxSize()) {
+      AnimatedVisibility(visible = uiState.firebaseSync.status != SyncTaskStatus.IDLE) {
+        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+          FirebaseSyncProgressCard(
+            sync = uiState.firebaseSync,
+            onDismiss = viewModel::dismissFirebaseSync,
+          )
+        }
+      }
+
+      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        when (uiState.currentRoute) {
+          AppRoute.HOME -> {
+            HeroLandingContent(
+              urlInput = uiState.urlInput,
+              isUrlValid = uiState.isUrlValid,
+              validationError = uiState.urlValidationError,
+              isFetching = uiState.isFetching,
+              compactLayout = compactLayout,
+              apiHealthState = apiHealthState,
+              onOpenDiagnostics = { viewModel.navigateTo(AppRoute.DIAGNOSTICS) },
+              onUrlChange = viewModel::onUrlChanged,
+              onFetchClick = viewModel::fetchMedia,
+            ) {
+              androidx.compose.animation.AnimatedVisibility(visible = uiState.isFetching) {
+                MediaResultSkeleton()
+              }
+              val media = uiState.fetchedMedia
+              if (!uiState.isFetching && media != null) {
+                MediaResultCard(
+                  media = media,
+                  selectedFormat = uiState.selectedFormat,
+                  selectedQuality = uiState.selectedQuality,
+                  activeJob = activeJob,
+                  liveJobProgress = activeJob?.id?.let { uiState.liveJobProgress[it] },
+                  hasCustomBackend = settings.effectiveBackendUrl().isNotBlank(),
+                  onSelectFormat = viewModel::selectFormat,
+                  onSelectQuality = viewModel::selectQuality,
+                  onTogglePlaylistItem = viewModel::togglePlaylistItem,
+                  onSelectAllPlaylist = viewModel::setAllPlaylistItemsSelected,
+                  onStartDownload = viewModel::startDownloadAfterConsentCheck,
+                  onOpenSavedFile = openSavedUri,
+                  onRetryJob = viewModel::redownloadJob,
+                  onDismissProgress = viewModel::dismissActiveJob,
+                  onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+                )
+              } else if (!uiState.isFetching && activeJob != null) {
+                DownloadProgressIndicatorCard(
+                  job = activeJob,
+                  onOpenSavedFile = openSavedUri,
+                  onRetry = viewModel::redownloadJob,
+                  onDismiss = viewModel::dismissActiveJob,
+                  showJobHeaderTitle = true,
+                  liveProgressOverride = uiState.liveJobProgress[activeJob.id],
+                )
+              }
+            }
           }
-          val media = uiState.fetchedMedia
-          if (!uiState.isFetching && media != null) {
-            MediaResultCard(
-              media = media,
-              selectedFormat = uiState.selectedFormat,
-              selectedQuality = uiState.selectedQuality,
-              activeJob = activeJob,
-              hasCustomBackend = settings.effectiveBackendUrl().isNotBlank(),
-              onSelectFormat = viewModel::selectFormat,
-              onSelectQuality = viewModel::selectQuality,
-              onTogglePlaylistItem = viewModel::togglePlaylistItem,
-              onSelectAllPlaylist = viewModel::setAllPlaylistItemsSelected,
-              onStartDownload = viewModel::startDownloadAfterConsentCheck,
+          AppRoute.HISTORY -> {
+            HistoryScreen(
+              downloadsState = downloadsState,
+              liveJobProgress = uiState.liveJobProgress,
+              onBack = { viewModel.navigateTo(AppRoute.HOME) },
+              onRedownload = viewModel::redownloadJob,
+              onDeleteJob = viewModel::deleteJob,
               onOpenSavedFile = openSavedUri,
-              onRetryJob = viewModel::redownloadJob,
-              onDismissProgress = viewModel::dismissActiveJob,
-              onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+              onClearAll = viewModel::clearHistory,
             )
-          } else if (!uiState.isFetching && activeJob != null) {
-            DownloadProgressIndicatorCard(
-              job = activeJob,
-              onOpenSavedFile = openSavedUri,
-              onRetry = viewModel::redownloadJob,
-              onDismiss = viewModel::dismissActiveJob,
-              showJobHeaderTitle = true,
+          }
+          AppRoute.SETTINGS -> {
+            SettingsScreen(
+              settings = settings,
+              userEmail = currentUser.email ?: profile?.email.orEmpty(),
+              apiHealthState = apiHealthState,
+              onRunApiHealthCheck = onRunApiHealthCheck,
+              onBack = { viewModel.navigateTo(AppRoute.HOME) },
+              onSaveSettings = viewModel::saveSettings,
+              onClearHistory = viewModel::clearHistory,
+              onDeleteAccountData = {
+                viewModel.deleteAccountData {
+                  signOutUser(credentialManager, scope)
+                }
+              },
+            )
+          }
+          AppRoute.DIAGNOSTICS -> {
+            ApiHealthDiagnosticScreen(
+              healthState = apiHealthState,
+              configuredUrl = settings.effectiveBackendUrl(),
+              onRunHealthCheck = onRunApiHealthCheck,
+              onBack = { viewModel.navigateTo(AppRoute.HOME) },
             )
           }
         }
-      }
-      AppRoute.HISTORY -> {
-        HistoryScreen(
-          downloadsState = downloadsState,
-          onBack = { viewModel.navigateTo(AppRoute.HOME) },
-          onRedownload = viewModel::redownloadJob,
-          onDeleteJob = viewModel::deleteJob,
-          onOpenSavedFile = openSavedUri,
-          onClearAll = viewModel::clearHistory,
-        )
-      }
-      AppRoute.SETTINGS -> {
-        SettingsScreen(
-          settings = settings,
-          userEmail = currentUser.email ?: profile?.email.orEmpty(),
-          apiHealthState = apiHealthState,
-          onRunApiHealthCheck = onRunApiHealthCheck,
-          onBack = { viewModel.navigateTo(AppRoute.HOME) },
-          onSaveSettings = viewModel::saveSettings,
-          onClearHistory = viewModel::clearHistory,
-          onDeleteAccountData = {
-            viewModel.deleteAccountData {
-              signOutUser(credentialManager, scope)
-            }
-          },
-        )
-      }
-      AppRoute.DIAGNOSTICS -> {
-        ApiHealthDiagnosticScreen(
-          healthState = apiHealthState,
-          configuredUrl = settings.effectiveBackendUrl(),
-          onRunHealthCheck = onRunApiHealthCheck,
-          onBack = { viewModel.navigateTo(AppRoute.HOME) },
-        )
       }
     }
   }

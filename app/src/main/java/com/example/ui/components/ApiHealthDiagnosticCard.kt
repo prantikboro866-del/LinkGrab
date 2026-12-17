@@ -80,6 +80,12 @@ fun ApiStatusPill(
       is ApiHealthUiState.Result -> {
         val r = healthState.report
         when {
+          r.isHealthy && !r.hasExtractorTools ->
+            Triple(
+              colors.warningTint,
+              "Render API Degraded • Missing yt-dlp/FFmpeg",
+              false,
+            )
           r.isHealthy ->
             Triple(
               colors.successTint,
@@ -248,6 +254,8 @@ fun ApiHealthDiagnosticCard(
         }
       is ApiHealthUiState.Result ->
         when {
+          healthState.report.isHealthy && !healthState.report.hasExtractorTools ->
+            "DEGRADED" to colors.warningTint
           healthState.report.isHealthy -> "ONLINE" to colors.successTint
           healthState.report.isTimedOut -> "TIMEOUT" to colors.warningTint
           else -> "OFFLINE" to colors.errorTint
@@ -586,6 +594,23 @@ private fun ApiHealthReportSection(report: ApiHealthReport) {
           accent = MaterialTheme.colorScheme.secondary,
           modifier = Modifier.weight(1f),
         )
+      }
+
+      if (!report.hasExtractorTools) {
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = colors.warningTint.copy(alpha = 0.12f),
+          border = BorderStroke(1.dp, colors.warningTint.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth().testTag("api_health_missing_tools_warning"),
+        ) {
+          Text(
+            text =
+              "Server is reachable, but yt-dlp or FFmpeg is missing in this Render runtime. Push the updated package.json & scripts to auto-install them on Render Node, or deploy using Docker.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.warningTint,
+            modifier = Modifier.padding(12.dp),
+          )
+        }
       }
     }
 

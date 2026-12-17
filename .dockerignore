@@ -15,3 +15,5 @@ functions/node_modules/
 *.keystore
 *.jks
 .env
+.bin/
+.ytdlp-venv/

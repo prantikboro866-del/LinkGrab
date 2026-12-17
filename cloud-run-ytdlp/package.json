@@ -5,7 +5,11 @@
   "description": "LinkGrab yt-dlp Render Web Service API",
   "main": "server.js",
   "scripts": {
+    "postinstall": "node -e \"const p=require('path'),f=require('fs');const s=['./scripts/setup-ytdlp.js','../scripts/setup-ytdlp.js'].find(f.existsSync);if(s)require(p.resolve(s));\"",
     "start": "node server.js"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0"
   },
   "engines": {
     "node": ">=20"

@@ -8,9 +8,11 @@ import com.example.data.MediaExtractorService
 import com.example.data.ThemePreferences
 import com.example.model.DownloadJob
 import com.example.model.FetchedMediaInfo
+import com.example.model.FirebaseSyncProgress
 import com.example.model.FormatChoice
 import com.example.model.MediaFormat
 import com.example.model.MediaQuality
+import com.example.model.SyncTaskStatus
 import com.example.model.ThemeMode
 import com.example.model.UiState
 import com.example.model.UserProfile
@@ -21,6 +23,8 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -52,6 +57,8 @@ data class LinkGrabUiState(
   val selectedFormat: MediaFormat = MediaFormat.MP4,
   val selectedQuality: MediaQuality = MediaQuality.Q_720P,
   val activeJobId: String? = null,
+  val liveJobProgress: Map<String, Int> = emptyMap(),
+  val firebaseSync: FirebaseSyncProgress = FirebaseSyncProgress(),
   val showLegalConsentDialog: Boolean = false,
   val toastMessage: String? = null,
   val currentRoute: AppRoute = AppRoute.HOME,
@@ -124,12 +131,133 @@ class LinkGrabViewModel(
         initialValue = null,
       )
 
+  private var syncAutoDismissJob: Job? = null
+
   init {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "initial_sync",
+        label = "Syncing with Cloud Firestore",
+        detail = "Loading user preferences & profile…",
+        progress = 20,
+      )
       val savedTheme = themePreferences.themeMode.first()
-      repository.ensureUserProfile(currentUser, savedTheme.name).onFailure { err ->
-        showToast(err.localizedMessage ?: "Unable to sync user profile")
+      val profileResult = repository.ensureUserProfile(currentUser, savedTheme.name)
+      if (profileResult.isFailure) {
+        val msg = profileResult.exceptionOrNull()?.localizedMessage ?: "Unable to sync user profile"
+        failFirebaseSync("initial_sync", "Cloud Firestore sync failed", msg)
+        showToast(msg)
+        return@launch
       }
+
+      updateFirebaseSync(
+        taskId = "initial_sync",
+        label = "Syncing with Cloud Firestore",
+        detail = "Fetching profile & download history snapshots…",
+        progress = 60,
+      )
+      profileState.first { it !is UiState.Loading }
+      updateFirebaseSync(
+        taskId = "initial_sync",
+        label = "Syncing with Cloud Firestore",
+        detail = "Loading download history…",
+        progress = 85,
+      )
+      downloadsState.first { it !is UiState.Loading }
+      completeFirebaseSync(
+        taskId = "initial_sync",
+        label = "Cloud Firestore synced",
+        detail = "Profile & download history up to date",
+      )
+    }
+  }
+
+  private fun startFirebaseSync(taskId: String, label: String, detail: String, progress: Int = 15) {
+    syncAutoDismissJob?.cancel()
+    _uiState.update {
+      it.copy(
+        firebaseSync =
+          FirebaseSyncProgress(
+            taskId = taskId,
+            label = label,
+            detail = detail,
+            progress = progress.coerceIn(0, 100),
+            status = SyncTaskStatus.SYNCING,
+          )
+      )
+    }
+  }
+
+  private fun updateFirebaseSync(taskId: String, label: String, detail: String, progress: Int) {
+    syncAutoDismissJob?.cancel()
+    _uiState.update { state ->
+      state.copy(
+        firebaseSync =
+          FirebaseSyncProgress(
+            taskId = taskId,
+            label = label,
+            detail = detail,
+            progress = progress.coerceIn(0, 100),
+            status = SyncTaskStatus.SYNCING,
+          )
+      )
+    }
+  }
+
+  private fun completeFirebaseSync(taskId: String, label: String, detail: String) {
+    syncAutoDismissJob?.cancel()
+    _uiState.update {
+      it.copy(
+        firebaseSync =
+          FirebaseSyncProgress(
+            taskId = taskId,
+            label = label,
+            detail = detail,
+            progress = 100,
+            status = SyncTaskStatus.COMPLETED,
+          )
+      )
+    }
+    syncAutoDismissJob =
+      viewModelScope.launch {
+        delay(1600L)
+        _uiState.update { current ->
+          if (current.firebaseSync.taskId == taskId && current.firebaseSync.status == SyncTaskStatus.COMPLETED) {
+            current.copy(firebaseSync = FirebaseSyncProgress())
+          } else {
+            current
+          }
+        }
+      }
+  }
+
+  private fun failFirebaseSync(taskId: String, label: String, detail: String) {
+    syncAutoDismissJob?.cancel()
+    _uiState.update {
+      it.copy(
+        firebaseSync =
+          FirebaseSyncProgress(
+            taskId = taskId,
+            label = label,
+            detail = detail,
+            progress = it.firebaseSync.progress.coerceIn(5, 99),
+            status = SyncTaskStatus.FAILED,
+          )
+      )
+    }
+  }
+
+  fun dismissFirebaseSync() {
+    syncAutoDismissJob?.cancel()
+    _uiState.update { it.copy(firebaseSync = FirebaseSyncProgress()) }
+  }
+
+  private fun setLiveJobProgress(jobId: String, progress: Int) {
+    val clamped = progress.coerceIn(0, 100)
+    _uiState.update { state ->
+      val prev = state.liveJobProgress[jobId]
+      if (prev == clamped) state
+      else state.copy(liveJobProgress = state.liveJobProgress + (jobId to clamped))
     }
   }
 
@@ -138,7 +266,10 @@ class LinkGrabViewModel(
   }
 
   fun dismissActiveJob() {
-    _uiState.update { it.copy(activeJobId = null) }
+    _uiState.update {
+      val nextMap = if (it.activeJobId != null) it.liveJobProgress - it.activeJobId else it.liveJobProgress
+      it.copy(activeJobId = null, liveJobProgress = nextMap)
+    }
   }
 
   fun onUrlChanged(newUrl: String) {
@@ -252,7 +383,19 @@ class LinkGrabViewModel(
 
   fun confirmLegalAndStartDownload() {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "legal_consent",
+        label = "Syncing copyright consent",
+        detail = "Saving acceptance to Cloud Firestore…",
+        progress = 40,
+      )
       repository.acceptLegalTerms(uid)
+        .onSuccess {
+          completeFirebaseSync("legal_consent", "Consent saved", "Synced to Cloud Firestore")
+        }
+        .onFailure { err ->
+          failFirebaseSync("legal_consent", "Sync failed", err.localizedMessage ?: "Could not save consent")
+        }
       _uiState.update { it.copy(showLegalConsentDialog = false) }
       executeDownload()
     }
@@ -330,12 +473,26 @@ class LinkGrabViewModel(
         val trackRequiresBackend =
           if (trackInfo != null) trackInfo.requiresCloudBackend else media.requiresCloudBackend
 
+        startFirebaseSync(
+          taskId = "job_queue",
+          label = "Creating Firestore download job",
+          detail = "Checking hourly quota…",
+          progress = 30,
+        )
         val quotaResult = repository.checkAndConsumeHourlyQuota(uid)
         if (quotaResult.isFailure) {
-          showToast(quotaResult.exceptionOrNull()?.localizedMessage ?: "Hourly download limit reached.")
+          val msg = quotaResult.exceptionOrNull()?.localizedMessage ?: "Hourly download limit reached."
+          failFirebaseSync("job_queue", "Quota check failed", msg)
+          showToast(msg)
           break
         }
 
+        updateFirebaseSync(
+          taskId = "job_queue",
+          label = "Creating Firestore download job",
+          detail = "Writing job metadata to Cloud Firestore…",
+          progress = 70,
+        )
         val jobIdResult =
           repository.createDownloadJob(
             userId = uid,
@@ -347,10 +504,14 @@ class LinkGrabViewModel(
             quality = trackQuality,
           )
         if (jobIdResult.isFailure) {
-          showToast(jobIdResult.exceptionOrNull()?.localizedMessage ?: "Failed to create download job.")
+          val msg = jobIdResult.exceptionOrNull()?.localizedMessage ?: "Failed to create download job."
+          failFirebaseSync("job_queue", "Job creation failed", msg)
+          showToast(msg)
           continue
         }
         val jobId = jobIdResult.getOrThrow()
+        completeFirebaseSync("job_queue", "Job queued in Firestore", "Starting media download…")
+        setLiveJobProgress(jobId, 5)
         _uiState.update { it.copy(activeJobId = jobId) }
 
         runDownloadPipeline(
@@ -451,6 +612,7 @@ class LinkGrabViewModel(
     format: MediaFormat,
     quality: MediaQuality,
   ) {
+    setLiveJobProgress(jobId, 10)
     repository.updateJobProcessing(uid, jobId, 10)
 
     val directStreamUrl = selectedChoice?.directVideoUrl ?: selectedChoice?.directAudioUrl ?: directMediaUrl
@@ -459,23 +621,42 @@ class LinkGrabViewModel(
       when {
         backendUrl.isNotBlank() -> {
           val idToken = runCatching { currentUser.getIdToken(false).await().token }.getOrNull()
-          repository.updateJobProcessing(uid, jobId, 20)
+          setLiveJobProgress(jobId, 15)
+          repository.updateJobProcessing(uid, jobId, 15)
+
+          val transcodePulseJob =
+            viewModelScope.launch {
+              var pct = 16
+              while (isActive && pct <= 33) {
+                delay(900L)
+                setLiveJobProgress(jobId, pct)
+                pct++
+              }
+            }
           val backendStream =
-            extractor.requestBackendDownload(backendUrl, targetUrl, format, quality, idToken)
+            try {
+              extractor.requestBackendDownload(backendUrl, targetUrl, format, quality, idToken)
+            } finally {
+              transcodePulseJob.cancel()
+            }
+
           val backendSaved =
             backendStream.fold(
               onSuccess = { signedUrl ->
-                var lastSyncedProgress = 30
-                repository.updateJobProcessing(uid, jobId, 30)
+                var lastSyncedProgress = 35
+                setLiveJobProgress(jobId, 35)
+                repository.updateJobProcessing(uid, jobId, 35)
                 extractor.downloadToDevice(
                   downloadUrl = signedUrl,
                   fileTitle = title,
                   format = format,
                   useBackendTimeouts = true,
                 ) { pct ->
-                  if (pct - lastSyncedProgress >= 15 && pct < 100) {
-                    lastSyncedProgress = pct
-                    repository.updateJobProcessing(uid, jobId, pct)
+                  val mappedPct = (35 + (pct * 0.65f)).toInt().coerceIn(35, 100)
+                  setLiveJobProgress(jobId, mappedPct)
+                  if (mappedPct - lastSyncedProgress >= 10 && mappedPct < 100) {
+                    lastSyncedProgress = mappedPct
+                    repository.updateJobProcessing(uid, jobId, mappedPct)
                   }
                 }
               },
@@ -491,7 +672,8 @@ class LinkGrabViewModel(
                 !directStreamUrl.isNullOrBlank()
             }
           if (backendSaved.isFailure && canDirectFallback) {
-            var lastSyncedProgress = 25
+            var lastSyncedProgress = 20
+            setLiveJobProgress(jobId, 20)
             extractor.downloadMediaChoice(
               sourceUrl = targetUrl,
               selectedChoice = selectedChoice,
@@ -500,7 +682,8 @@ class LinkGrabViewModel(
               format = format,
               quality = quality,
             ) { pct ->
-              if (pct - lastSyncedProgress >= 15 && pct < 100) {
+              setLiveJobProgress(jobId, pct)
+              if (pct - lastSyncedProgress >= 10 && pct < 100) {
                 lastSyncedProgress = pct
                 repository.updateJobProcessing(uid, jobId, pct)
               }
@@ -512,12 +695,13 @@ class LinkGrabViewModel(
         requiresCloudBackend && selectedChoice == null && directStreamUrl.isNullOrBlank() -> {
           Result.failure(
             IllegalStateException(
-              "This platform link requires your yt-dlp backend URL in Settings. Direct MP4/MP3 links download natively."
+              "This platform link requires your Render backend URL in Settings. Direct MP4/MP3 links download natively."
             )
           )
         }
         else -> {
           var lastSyncedProgress = 15
+          setLiveJobProgress(jobId, 15)
           extractor.downloadMediaChoice(
             sourceUrl = targetUrl,
             selectedChoice = selectedChoice,
@@ -526,7 +710,8 @@ class LinkGrabViewModel(
             format = format,
             quality = quality,
           ) { pct ->
-            if (pct - lastSyncedProgress >= 15 && pct < 100) {
+            setLiveJobProgress(jobId, pct)
+            if (pct - lastSyncedProgress >= 10 && pct < 100) {
               lastSyncedProgress = pct
               repository.updateJobProcessing(uid, jobId, pct)
             }
@@ -536,36 +721,89 @@ class LinkGrabViewModel(
 
     saveResult
       .onSuccess { savedUri ->
+        setLiveJobProgress(jobId, 100)
+        startFirebaseSync(
+          taskId = "job_finish_$jobId",
+          label = "Syncing download completion",
+          detail = "Updating Firestore record…",
+          progress = 60,
+        )
         repository.markJobReady(
           userId = uid,
           jobId = jobId,
           localUri = savedUri,
           storagePath = if (backendUrl.isNotBlank()) "downloads/$uid/$jobId.${format.extension}" else null,
-        )
+        ).onSuccess {
+          completeFirebaseSync("job_finish_$jobId", "Firestore record synced", "Saved to Downloads/LinkGrab")
+        }.onFailure { err ->
+          failFirebaseSync("job_finish_$jobId", "Firestore sync error", err.localizedMessage ?: "Failed to update job")
+        }
         showToast("Saved to Downloads/LinkGrab!")
       }
       .onFailure { err ->
         val msg = err.localizedMessage ?: "Failed to save media file"
+        startFirebaseSync(
+          taskId = "job_fail_$jobId",
+          label = "Updating job status",
+          detail = "Recording failure state in Cloud Firestore…",
+          progress = 55,
+        )
         repository.markJobFailed(uid, jobId, msg)
+          .onSuccess {
+            completeFirebaseSync("job_fail_$jobId", "Status synced to Firestore", "Download marked as failed")
+          }
+          .onFailure { syncErr ->
+            failFirebaseSync("job_fail_$jobId", "Firestore sync error", syncErr.localizedMessage ?: msg)
+          }
         showToast(msg)
       }
   }
 
   fun deleteJob(jobId: String) {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "delete_$jobId",
+        label = "Syncing deletion with Firestore",
+        detail = "Removing download record…",
+        progress = 45,
+      )
       repository
         .deleteDownloadJob(uid, jobId)
-        .onSuccess { showToast("Removed from history") }
-        .onFailure { err -> showToast(err.localizedMessage ?: "Delete failed") }
+        .onSuccess {
+          completeFirebaseSync("delete_$jobId", "Record removed", "Firestore history updated")
+          showToast("Removed from history")
+        }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Delete failed"
+          failFirebaseSync("delete_$jobId", "Firestore delete failed", msg)
+          showToast(msg)
+        }
     }
   }
 
   fun clearHistory() {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "clear_history",
+        label = "Clearing Firestore history",
+        detail = "Preparing batch delete…",
+        progress = 10,
+      )
       repository
-        .clearHistory(uid)
-        .onSuccess { showToast("Download history cleared") }
-        .onFailure { err -> showToast(err.localizedMessage ?: "Failed to clear history") }
+        .clearHistory(uid) { pct, detail ->
+          if (pct < 100) {
+            updateFirebaseSync("clear_history", "Clearing Firestore history", detail, pct)
+          }
+        }
+        .onSuccess {
+          completeFirebaseSync("clear_history", "Firestore history cleared", "All download records removed")
+          showToast("Download history cleared")
+        }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Failed to clear history"
+          failFirebaseSync("clear_history", "History sync failed", msg)
+          showToast(msg)
+        }
     }
   }
 
@@ -575,30 +813,70 @@ class LinkGrabViewModel(
       themePreferences.setThemeMode(nextMode)
       val profile = (profileState.value as? UiState.Success)?.data
       if (profile != null) {
+        startFirebaseSync(
+          taskId = "theme_sync",
+          label = "Syncing theme preference",
+          detail = "Saving ${nextMode.name.lowercase()} theme to Firestore…",
+          progress = 50,
+        )
         repository.updateSettings(uid, profile.settings.copy(themeMode = nextMode.name))
+          .onSuccess {
+            completeFirebaseSync("theme_sync", "Theme synced", "Saved to Cloud Firestore")
+          }
+          .onFailure { err ->
+            failFirebaseSync("theme_sync", "Theme sync failed", err.localizedMessage ?: "Sync failed")
+          }
       }
     }
   }
 
   fun saveSettings(settings: UserSettings) {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "save_settings",
+        label = "Syncing preferences to Firestore",
+        detail = "Saving theme, format & backend settings…",
+        progress = 35,
+      )
       themePreferences.setThemeMode(ThemeMode.fromString(settings.themeMode))
       repository
         .updateSettings(uid, settings)
-        .onSuccess { showToast("Settings saved") }
-        .onFailure { err -> showToast(err.localizedMessage ?: "Failed to update settings") }
+        .onSuccess {
+          completeFirebaseSync("save_settings", "Preferences synced", "Saved to Cloud Firestore")
+          showToast("Settings saved")
+        }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Failed to update settings"
+          failFirebaseSync("save_settings", "Settings sync failed", msg)
+          showToast(msg)
+        }
     }
   }
 
   fun deleteAccountData(onComplete: () -> Unit) {
     viewModelScope.launch {
+      startFirebaseSync(
+        taskId = "delete_account",
+        label = "Deleting Firestore account data",
+        detail = "Clearing history & profile records…",
+        progress = 10,
+      )
       repository
-        .deleteAllUserData(uid)
+        .deleteAllUserData(uid) { pct, detail ->
+          if (pct < 100) {
+            updateFirebaseSync("delete_account", "Deleting Firestore account data", detail, pct)
+          }
+        }
         .onSuccess {
+          completeFirebaseSync("delete_account", "Account data deleted", "All Firestore records removed")
           showToast("Account data deleted")
           onComplete()
         }
-        .onFailure { err -> showToast(err.localizedMessage ?: "Failed to delete account data") }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Failed to delete account data"
+          failFirebaseSync("delete_account", "Deletion sync failed", msg)
+          showToast(msg)
+        }
     }
   }
 

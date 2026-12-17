@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,17 +48,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.DownloadJob
 import com.example.model.DownloadStatus
-import com.example.ui.theme.BrandCyan
-import com.example.ui.theme.BrandIndigo
-import com.example.ui.theme.BrandTeal
+import com.example.model.FirebaseSyncProgress
+import com.example.model.SyncTaskStatus
 import com.example.ui.theme.LinkGrabTheme
 
 @Composable
@@ -66,10 +67,13 @@ fun DownloadProgressIndicatorCard(
   onRetry: ((DownloadJob) -> Unit)? = null,
   onDismiss: (() -> Unit)? = null,
   showJobHeaderTitle: Boolean = false,
+  liveProgressOverride: Int? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = LinkGrabTheme.colors
   val status = job.statusEnum
+  val effectivePct =
+    maxOf(job.progress.toInt(), liveProgressOverride ?: 0).coerceIn(0, 100)
 
   val accentColor by
     animateColorAsState(
@@ -87,9 +91,9 @@ fun DownloadProgressIndicatorCard(
   val rawProgress =
     when (status) {
       DownloadStatus.READY -> 1f
-      DownloadStatus.QUEUED -> (job.progress.coerceIn(0L, 100L) / 100f).coerceAtLeast(0.06f)
-      DownloadStatus.PROCESSING -> (job.progress.coerceIn(0L, 100L) / 100f).coerceAtLeast(0.10f)
-      DownloadStatus.FAILED -> (job.progress.coerceIn(0L, 100L) / 100f)
+      DownloadStatus.QUEUED -> (effectivePct / 100f).coerceAtLeast(0.06f)
+      DownloadStatus.PROCESSING -> (effectivePct / 100f).coerceAtLeast(0.08f)
+      DownloadStatus.FAILED -> (effectivePct / 100f)
     }
 
   val animatedProgress by
@@ -226,7 +230,7 @@ fun DownloadProgressIndicatorCard(
                 when (status) {
                   DownloadStatus.READY -> "100%"
                   DownloadStatus.FAILED -> "ERR"
-                  else -> "${job.progress.coerceIn(0L, 100L)}%"
+                  else -> "$effectivePct%"
                 },
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
               color = accentColor,
@@ -253,28 +257,41 @@ fun DownloadProgressIndicatorCard(
       // 3-Stage Pipeline Stepper: Queued -> Processing -> Ready / Failed
       PipelineStageStepper(status = status, accentColor = accentColor)
 
-      // Smooth Gradient Progress Track
+      // Visual Linear Progress Indicator + Percentage Readout
       if (status != DownloadStatus.FAILED) {
-        Box(
-          modifier =
-            Modifier.fillMaxWidth()
-              .height(8.dp)
-              .clip(RoundedCornerShape(999.dp))
-              .background(colors.pillBg)
-              .border(0.5.dp, colors.pillBorder, RoundedCornerShape(999.dp))
-        ) {
-          val trackBrush =
-            if (status == DownloadStatus.READY) {
-              Brush.horizontalGradient(listOf(colors.successTint, BrandTeal))
-            } else {
-              Brush.horizontalGradient(listOf(BrandIndigo, BrandCyan, BrandTeal))
-            }
-          Box(
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text =
+                when {
+                  status == DownloadStatus.READY -> "Transfer complete"
+                  status == DownloadStatus.QUEUED -> "Waiting to start…"
+                  effectivePct in 15..34 -> "Preparing media stream…"
+                  else -> "Saving to Downloads/LinkGrab…"
+                },
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.textSecondary,
+            )
+            Text(
+              text = if (status == DownloadStatus.READY) "100%" else "$effectivePct%",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = accentColor,
+            )
+          }
+          LinearProgressIndicator(
+            progress = { animatedProgress.coerceIn(0.02f, 1f) },
             modifier =
-              Modifier.fillMaxWidth(animatedProgress.coerceIn(0.02f, 1f))
-                .fillMaxHeight()
+              Modifier.fillMaxWidth()
+                .height(8.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(trackBrush)
+                .testTag("download_linear_progress"),
+            color = accentColor,
+            trackColor = colors.pillBg,
+            strokeCap = StrokeCap.Round,
           )
         }
       }
@@ -460,16 +477,18 @@ private fun StageConnector(
 @Composable
 fun CompactJobProgressStrip(
   job: DownloadJob,
+  liveProgressOverride: Int? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = LinkGrabTheme.colors
   val status = job.statusEnum
+  val effectivePct = maxOf(job.progress.toInt(), liveProgressOverride ?: 0).coerceIn(0, 100)
   val accentColor =
     if (status == DownloadStatus.QUEUED) colors.warningTint else MaterialTheme.colorScheme.secondary
   val animatedProgress by
     animateFloatAsState(
-      targetValue = (job.progress.coerceIn(0L, 100L) / 100f).coerceAtLeast(0.06f),
-      animationSpec = tween(320, easing = FastOutSlowInEasing),
+      targetValue = (effectivePct / 100f).coerceAtLeast(0.06f),
+      animationSpec = tween(260, easing = FastOutSlowInEasing),
       label = "compact_job_progress",
     )
 
@@ -495,31 +514,178 @@ fun CompactJobProgressStrip(
         Text(
           text =
             if (status == DownloadStatus.QUEUED) "Queued in Firestore…"
-            else "Processing in real time…",
+            else "Downloading & syncing…",
           style = MaterialTheme.typography.labelSmall,
           color = colors.textSecondary,
         )
       }
       Text(
-        text = "${job.progress.coerceIn(0L, 100L)}%",
+        text = "$effectivePct%",
         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
         color = accentColor,
+        modifier = Modifier.testTag("compact_job_percent"),
       )
     }
-    Box(
+    LinearProgressIndicator(
+      progress = { animatedProgress.coerceIn(0.04f, 1f) },
       modifier =
         Modifier.fillMaxWidth()
           .height(6.dp)
           .clip(RoundedCornerShape(999.dp))
-          .background(colors.pillBg)
-    ) {
-      Box(
-        modifier =
-          Modifier.fillMaxWidth(animatedProgress)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(999.dp))
-            .background(Brush.horizontalGradient(listOf(BrandIndigo, BrandCyan, BrandTeal)))
+          .testTag("compact_job_linear_progress"),
+      color = accentColor,
+      trackColor = colors.pillBg,
+      strokeCap = StrokeCap.Round,
+    )
+  }
+}
+
+@Composable
+fun FirebaseSyncProgressCard(
+  sync: FirebaseSyncProgress,
+  onDismiss: (() -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LinkGrabTheme.colors
+  AnimatedVisibility(visible = sync.status != SyncTaskStatus.IDLE) {
+    val accentColor by
+      animateColorAsState(
+        targetValue =
+          when (sync.status) {
+            SyncTaskStatus.SYNCING -> MaterialTheme.colorScheme.secondary
+            SyncTaskStatus.COMPLETED -> colors.successTint
+            SyncTaskStatus.FAILED -> colors.errorTint
+            SyncTaskStatus.IDLE -> colors.textMuted
+          },
+        animationSpec = tween(220),
+        label = "firebase_sync_accent",
       )
+    val clampedPct = sync.progress.coerceIn(0, 100)
+    val animatedProgress by
+      animateFloatAsState(
+        targetValue =
+          if (sync.status == SyncTaskStatus.COMPLETED) 1f
+          else (clampedPct / 100f).coerceAtLeast(0.06f),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "firebase_sync_progress",
+      )
+
+    Surface(
+      shape = RoundedCornerShape(16.dp),
+      color = colors.glassCardBg,
+      border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
+      modifier = modifier.fillMaxWidth().testTag("firebase_sync_card"),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier.size(30.dp)
+                  .clip(CircleShape)
+                  .background(accentColor.copy(alpha = 0.16f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              when (sync.status) {
+                SyncTaskStatus.SYNCING ->
+                  Icon(
+                    imageVector = Icons.Rounded.CloudSync,
+                    contentDescription = "Firebase syncing",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                  )
+                SyncTaskStatus.COMPLETED ->
+                  Icon(
+                    imageVector = Icons.Rounded.CloudDone,
+                    contentDescription = "Firebase sync completed",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                  )
+                SyncTaskStatus.FAILED ->
+                  Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = "Firebase sync failed",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                  )
+                SyncTaskStatus.IDLE -> Unit
+              }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+              Text(
+                text = sync.label.ifBlank { "Syncing with Cloud Firestore" },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (sync.detail.isNotBlank()) {
+                Text(
+                  text = sync.detail,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = colors.textSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.width(8.dp))
+
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = accentColor.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+              modifier = Modifier.testTag("firebase_sync_percent"),
+            ) {
+              Text(
+                text = if (sync.status == SyncTaskStatus.COMPLETED) "100%" else "$clampedPct%",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = accentColor,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+              )
+            }
+            if (sync.status == SyncTaskStatus.FAILED && onDismiss != null) {
+              IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(48.dp).testTag("dismiss_firebase_sync_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = "Dismiss sync status",
+                  tint = colors.textSecondary,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+        }
+
+        LinearProgressIndicator(
+          progress = { animatedProgress.coerceIn(0.02f, 1f) },
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(6.dp)
+              .clip(RoundedCornerShape(999.dp))
+              .testTag("firebase_sync_linear_progress"),
+          color = accentColor,
+          trackColor = colors.pillBg,
+          strokeCap = StrokeCap.Round,
+        )
+      }
     }
   }
 }

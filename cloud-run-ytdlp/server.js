@@ -26,8 +26,10 @@ const jobStore = new Map();
 
 let runtimeDiagnosticsCache = {
   checkedAt: 0,
+  ytDlpBin: "yt-dlp",
   ytDlpInstalled: false,
   ytDlpVersion: null,
+  ffmpegBin: "ffmpeg",
   ffmpegInstalled: false,
   denoInstalled: false,
   denoVersion: null,
@@ -105,20 +107,64 @@ async function probeBinary(cmd, args, timeoutMs = 5000) {
   }
 }
 
+function resolveFfmpegStaticPath() {
+  try {
+    const p = require("ffmpeg-static");
+    return typeof p === "string" && p.trim() ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveWorkingBinary(candidates, args) {
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) continue;
+    const probe = await probeBinary(candidate, args);
+    if (probe.ok) {
+      return { bin: candidate, ok: true, output: probe.output };
+    }
+  }
+  return { bin: candidates[candidates.length - 1], ok: false, output: "" };
+}
+
 async function refreshRuntimeDiagnostics(force = false) {
   const now = Date.now();
   if (!force && runtimeDiagnosticsCache.checkedAt > 0 && now - runtimeDiagnosticsCache.checkedAt < 60_000) {
     return runtimeDiagnosticsCache;
   }
 
-  const [ytDlpVer, ffmpegVer, denoVer, ytDlpHelp] = await Promise.all([
-    probeBinary("yt-dlp", ["--version"]),
-    probeBinary("ffmpeg", ["-version"]),
+  const ytDlpCandidates = [
+    process.env.YTDLP_PATH,
+    path.resolve(__dirname, "..", ".bin", "yt-dlp"),
+    path.resolve(__dirname, ".bin", "yt-dlp"),
+    path.resolve(__dirname, "..", ".ytdlp-venv", "bin", "yt-dlp"),
+    "/opt/ytdlp-venv/bin/yt-dlp",
+    "/usr/local/bin/yt-dlp",
+    "yt-dlp",
+  ];
+
+  const ffmpegCandidates = [
+    process.env.FFMPEG_PATH,
+    "/usr/bin/ffmpeg",
+    "/usr/local/bin/ffmpeg",
+    "ffmpeg",
+    resolveFfmpegStaticPath(),
+    path.resolve(__dirname, "..", "node_modules", "ffmpeg-static", "ffmpeg"),
+    path.resolve(__dirname, "node_modules", "ffmpeg-static", "ffmpeg"),
+    path.resolve(__dirname, "..", ".bin", "ffmpeg"),
+  ];
+
+  const [ytDlpRes, ffmpegRes, denoVer] = await Promise.all([
+    resolveWorkingBinary(ytDlpCandidates, ["--version"]),
+    resolveWorkingBinary(ffmpegCandidates, ["-version"]),
     probeBinary("deno", ["--version"]),
-    probeBinary("yt-dlp", ["--help"]),
   ]);
 
-  const ytDlpVersion = ytDlpVer.ok ? ytDlpVer.output.split(/\r?\n/)[0].trim() : null;
+  const ytDlpHelp = ytDlpRes.ok ? await probeBinary(ytDlpRes.bin, ["--help"]) : { ok: false, output: "" };
+  const ytDlpVersion = ytDlpRes.ok ? ytDlpRes.output.split(/\r?\n/)[0].trim() : null;
   const denoVersionLine = denoVer.ok
     ? denoVer.output.split(/\r?\n/).find((l) => l.toLowerCase().includes("deno")) || denoVer.output.split(/\r?\n/)[0]
     : null;
@@ -131,9 +177,11 @@ async function refreshRuntimeDiagnostics(force = false) {
 
   runtimeDiagnosticsCache = {
     checkedAt: now,
-    ytDlpInstalled: ytDlpVer.ok,
+    ytDlpBin: ytDlpRes.bin,
+    ytDlpInstalled: ytDlpRes.ok,
     ytDlpVersion,
-    ffmpegInstalled: ffmpegVer.ok,
+    ffmpegBin: ffmpegRes.bin,
+    ffmpegInstalled: ffmpegRes.ok,
     denoInstalled: denoVer.ok,
     denoVersion,
     supportsJsRuntimesFlag,
@@ -149,6 +197,13 @@ function buildJsRuntimeArgs(diag) {
   if (diag.denoInstalled) runtimes.push("deno");
   runtimes.push("node");
   return ["--js-runtimes", runtimes.join(",")];
+}
+
+function buildFfmpegArgs(diag) {
+  if (!diag || !diag.ffmpegInstalled || !diag.ffmpegBin || diag.ffmpegBin === "ffmpeg") {
+    return [];
+  }
+  return ["--ffmpeg-location", diag.ffmpegBin];
 }
 
 function isPrivateIp(ip) {
@@ -255,12 +310,21 @@ function sendError(res, err, contextLabel = "request", jobId = "") {
 function classifyError(err) {
   if (err instanceof AppError) return err;
 
-  const rawDetail = [err?.stderr, err?.stdout, err?.message]
+  const stderrText = typeof err?.stderr === "string" ? err.stderr : "";
+  const stdoutText = typeof err?.stdout === "string" ? err.stdout : "";
+  // Strip Node execFile's "Command failed: <cmd ...>" line so CLI flags like "--max-filesize" never trigger false matches.
+  const messageWithoutCmd =
+    typeof err?.message === "string"
+      ? err.message.replace(/^Command failed:[^\n]*\n?/i, "")
+      : "";
+
+  const diagnosticText = [stderrText, stdoutText, messageWithoutCmd]
     .filter((v) => typeof v === "string" && v.trim())
     .join(" | ");
-  const lower = rawDetail.toLowerCase();
+  const rawDetail = diagnosticText || (typeof err?.message === "string" ? err.message : "");
+  const lower = diagnosticText.toLowerCase();
 
-  if (err?.code === "ENOENT" && lower.includes("yt-dlp")) {
+  if (err?.code === "ENOENT" && String(err?.message || rawDetail).toLowerCase().includes("yt-dlp")) {
     return new AppError(
       "YTDLP_UNAVAILABLE",
       503,
@@ -284,11 +348,15 @@ function classifyError(err) {
       rawDetail
     );
   }
-  if (lower.includes("max-filesize") || lower.includes("file is larger than max-filesize")) {
+  if (
+    lower.includes("file is larger than max-filesize") ||
+    lower.includes("larger than max-filesize") ||
+    /(?:^|[^-])max-filesize\s+exceeded/i.test(diagnosticText)
+  ) {
     return new AppError(
       "FILE_TOO_LARGE",
       413,
-      "This media file exceeds the 500 MB safety limit.",
+      "This media file exceeds the 500 MB safety limit. Try a lower quality or MP3 format.",
       rawDetail
     );
   }
@@ -301,13 +369,41 @@ function classifyError(err) {
     );
   }
   if (
+    lower.includes("sign in to confirm") ||
+    lower.includes("confirm you're not a bot") ||
+    lower.includes("confirm you’re not a bot")
+  ) {
+    return new AppError(
+      "YTDLP_BOT_CHECK",
+      422,
+      "YouTube requested bot verification from the server IP. Please retry in a moment or try another link.",
+      rawDetail
+    );
+  }
+  if (lower.includes("http error 403") || lower.includes("403: forbidden")) {
+    return new AppError(
+      "YTDLP_FORBIDDEN",
+      422,
+      "Media source blocked this server download request (HTTP 403). Please try again.",
+      rawDetail
+    );
+  }
+  if (lower.includes("requested format is not available")) {
+    return new AppError(
+      "FORMAT_UNAVAILABLE",
+      422,
+      "Requested format or quality is unavailable for this media. Try another quality.",
+      rawDetail
+    );
+  }
+  if (
     lower.includes("failed to extract any player response") ||
     lower.includes("unsupported url") ||
     lower.includes("video unavailable") ||
+    lower.includes("this video is unavailable") ||
     lower.includes("private video") ||
-    lower.includes("sign in to confirm") ||
-    lower.includes("yt-dlp") ||
-    lower.includes("unable to extract")
+    lower.includes("unable to extract") ||
+    lower.includes("error:")
   ) {
     return new AppError(
       "YTDLP_EXTRACTION_FAILED",
@@ -408,7 +504,7 @@ async function runExtract(body) {
 
   let stdout;
   try {
-    ({ stdout } = await execFileAsync("yt-dlp", args, {
+    ({ stdout } = await execFileAsync(diag.ytDlpBin, args, {
       timeout: 60_000,
       maxBuffer: 8 * 1024 * 1024,
     }));
@@ -501,25 +597,34 @@ async function runDownloadToJobDir(body, jobId) {
       "--max-filesize",
       "500M",
       ...buildJsRuntimeArgs(diag),
+      ...buildFfmpegArgs(diag),
       "-o",
       outTemplate,
     ];
 
     if (format === "MP3") {
       const audioBitrate = quality === "256kbps" ? "256K" : "320K";
-      args.push("-x", "--audio-format", "mp3", "--audio-quality", audioBitrate);
+      args.push(
+        "-f",
+        "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+        "-x",
+        "--audio-format",
+        "mp3",
+        "--audio-quality",
+        audioBitrate
+      );
     } else {
       const height = quality === "1080p" ? 1080 : quality === "360p" ? 360 : 720;
       args.push(
         "-f",
-        `bestvideo[ext=mp4][height<=${height}]+bestaudio[ext=m4a]/bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best`,
+        `bestvideo[ext=mp4][height<=${height}][filesize<?500M]+bestaudio[ext=m4a]/bestvideo[height<=${height}][filesize<?500M]+bestaudio/best[height<=${height}][filesize<?500M]/bestvideo[ext=mp4][height<=${height}]+bestaudio[ext=m4a]/bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best`,
         "--merge-output-format",
         "mp4"
       );
     }
     args.push("--", safeUrl);
 
-    await execFileAsync("yt-dlp", args, {
+    await execFileAsync(diag.ytDlpBin, args, {
       timeout: 240_000,
       maxBuffer: 8 * 1024 * 1024,
     });

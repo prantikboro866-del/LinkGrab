@@ -438,18 +438,32 @@ class LinkGrabRepository(
     }
   }
 
-  suspend fun clearHistory(userId: String): Result<Unit> {
+  suspend fun clearHistory(
+    userId: String,
+    onProgress: suspend (Int, String) -> Unit = { _, _ -> },
+  ): Result<Unit> {
     val path = "users/$userId/downloads"
     return try {
       val uid = requireUserId()
       check(uid == userId)
+      onProgress(15, "Loading Firestore download records…")
       val docs =
         db.collection("users").document(uid).collection("downloads").get().await().documents
-      docs.chunked(450).forEach { chunk ->
+      if (docs.isEmpty()) {
+        onProgress(100, "Download history already empty")
+        return Result.success(Unit)
+      }
+      val chunks = docs.chunked(450)
+      var deletedCount = 0
+      chunks.forEachIndexed { index, chunk ->
         val batch = db.batch()
         chunk.forEach { batch.delete(it.reference) }
         batch.commit().await()
+        deletedCount += chunk.size
+        val pct = 20 + (((index + 1).toFloat() / chunks.size.toFloat()) * 75f).toInt()
+        onProgress(pct.coerceIn(20, 95), "Removed $deletedCount of ${docs.size} Firestore records")
       }
+      onProgress(100, "Firestore history cleared")
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -459,14 +473,23 @@ class LinkGrabRepository(
     }
   }
 
-  suspend fun deleteAllUserData(userId: String): Result<Unit> {
+  suspend fun deleteAllUserData(
+    userId: String,
+    onProgress: suspend (Int, String) -> Unit = { _, _ -> },
+  ): Result<Unit> {
     val path = "users/$userId"
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      clearHistory(uid).getOrThrow()
+      clearHistory(uid) { subPct, detail ->
+        val scaled = 10 + ((subPct / 100f) * 55f).toInt()
+        onProgress(scaled, detail)
+      }.getOrThrow()
+      onProgress(75, "Removing hourly quota record…")
       db.collection("rateLimits").document(uid).delete().await()
+      onProgress(90, "Removing Firestore profile document…")
       db.collection("users").document(uid).delete().await()
+      onProgress(100, "All Firestore account data deleted")
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

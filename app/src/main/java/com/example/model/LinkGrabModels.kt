@@ -183,7 +183,10 @@ data class ApiHealthReport(
   val ytDlpVersion: String? = null,
   val ffmpegAvailable: Boolean? = null,
   val jsRuntime: String? = null,
-)
+) {
+  val hasExtractorTools: Boolean
+    get() = ytDlpVersion != "missing" && ffmpegAvailable != false
+}
 
 sealed interface ApiHealthUiState {
   data object Idle : ApiHealthUiState
@@ -198,3 +201,22 @@ sealed interface ApiHealthUiState {
 
   data class Result(val report: ApiHealthReport) : ApiHealthUiState
 }
+
+enum class SyncTaskStatus {
+  IDLE,
+  SYNCING,
+  COMPLETED,
+  FAILED,
+}
+
+data class FirebaseSyncProgress(
+  val taskId: String = "",
+  val label: String = "",
+  val detail: String = "",
+  val progress: Int = 0,
+  val status: SyncTaskStatus = SyncTaskStatus.IDLE,
+) {
+  val isActive: Boolean
+    get() = status == SyncTaskStatus.SYNCING
+}
+
